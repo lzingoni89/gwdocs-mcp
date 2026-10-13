@@ -6,6 +6,8 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "docling>=2.50",
     "pymupdf>=1.26",
+    "sentence-transformers>=5",
+    "sqlite-vec>=0.1.6",
 ]
 
 [project.optional-dependencies]
@@ -25,4 +27,5 @@ packages = ["src/gwdocs"]
 testpaths = ["tests"]
 markers = [
     "sample_pdf: needs the licensed sample PDF (set GWDOCS_SAMPLE_PDF); skipped otherwise",
+    "slow: loads the real embedding model (deselect with -m 'not slow')",
 ]
