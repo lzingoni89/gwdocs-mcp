@@ -5,6 +5,7 @@ description = "Local knowledge base and MCP server for licensed Guidewire PDF do
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "docling>=2.50",
+    "mcp>=2.3,<3",
     "pymupdf>=1.26",
     "sentence-transformers>=5",
     "sqlite-vec>=0.1.6",
@@ -15,6 +16,7 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 gwdocs = "gwdocs.cli:main"
+gwdocs-mcp = "gwdocs.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]
