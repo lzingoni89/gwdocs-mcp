@@ -20,9 +20,9 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 ## Tasks
 - [x] 1. Scaffold project (git, pyproject, package layout, pytest, config for library dir)
 - [x] 2. Ingestion pipeline: PDF -> markdown + images + manifest (hybrid Docling/PyMuPDF, TOC section paths, metadata), with tests on probe pages
-- [ ] 3. Full-document ingestion run of the sample PDF, measure time, inspect quality
+- [x] 3. Full-document ingestion run of the sample PDF, measure time, inspect quality
 - [x] 4. Chunking + SQLite index (FTS5 + sqlite-vec + bge-m3) with hybrid search
-- [ ] 5. Versioning registry (hash, release/revision, supersede, reindex)
+- [x] 5. Versioning registry (hash, release/revision, supersede, reindex)
 - [ ] 6. CLI: ingest, reindex, list, search
 - [ ] 7. MCP server: search_docs, get_section, get_page, list_documents, get_image
 - [ ] 8. Skill + MCP registration in Pi
@@ -31,4 +31,11 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 ## Evidence
 - Task 1: `pytest -q` 2 passed; commit be698be.
 - Task 2: `pytest -q` with sample PDF 24 passed (17 pass / 7 skip without it); 5 probe pages in ~29s. Cover metadata is on page 2 (parse first 3 pages). Logo detected by embedded-image digest. Review focus: sections.py fuzzy TOC match, extract.py code reordering/merge. Commit a79f913.
-- Task 4: `pytest -m "not slow"` 71 passed / 7 skipped; full suite with sample PDF 80 passed (incl. 2 slow real-model tests). Embedding ~1 chunk/s on shared CPU. Review focus: search.py identifier tier, chunking.py table split, retrieve.py traversal guard.
+- Task 4: `pytest -m "not slow"` 71 passed / 7 skipped; full suite with sample PDF 80 passed (incl. 2 slow real-model tests). Embedding ~1 chunk/s on shared CPU. Review focus: search.py identifier tier, chunking.py table split, retrieve.py traversal guard. Commit c4cc334.
+- Task 3: first full run 348 pages in 1042s (shared CPU): 5373 blocks, 61 images, 90 tables, 225/229 TOC entries, 0 U+FFFD. Defects found: 75 code listings split by page breaks, lone `}` fragments, 4 unmatched TOC titles. Fixed (TOC misses 4 -> 1, 'Property source precedence' left unmatched on purpose); quality report moved to `gwdocs.ingest.quality`; chunk page ranges honor `page_end`. `pytest -m "not slow"` 94 passed. Commit 96c31c5. Full re-run with fixes NEVER STARTED (background launch failed silently; no log) — PENDING: re-run full ingest with the current pipeline (now also stores source.pdf + pipeline_version) and check `quality_report` (expect page_continuations ~0, 1 missing TOC title).
+- Task 5: `pytest -m "not slow"` 122 passed. source.pdf kept per version, PIPELINE_VERSION="1", products tags, computed current/superseded status by (release, revision, ingested_at), dedup (unchanged/duplicate), sync_library, remove_document_version, stale_versions. Review focus: registry.index_decision, sync_library removal order, writer swap rollback.
+
+## Resume here (paused 2026-10-13 at user request)
+1. Re-run full ingest of the sample PDF (pending from task 3) — launch it as a standalone background command, then verify the log exists.
+2. Task 6 CLI (`gwdocs ingest <pdf> --product ...`, `reindex`/sync, `list`, `search`, `check` quality, `remove`, `stale`).
+3. Tasks 7-9 as planned.

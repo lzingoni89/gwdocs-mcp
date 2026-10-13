@@ -18,13 +18,20 @@ def render_markdown(blocks: list[Block]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def write_version(version_dir: Path, blocks: list[Block], images: list[RenderedImage], manifest: dict) -> Path:
-    """Build the version in a temporary sibling and swap it in, replacing any previous copy."""
+def write_version(
+    version_dir: Path, blocks: list[Block], images: list[RenderedImage], manifest: dict, source_pdf: Path | None = None
+) -> Path:
+    """Build the version in a temporary sibling and swap it in, replacing any previous copy.
+
+    `source_pdf` is kept as `source.pdf` so the version can be re-ingested when the pipeline improves.
+    """
     version_dir.parent.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:8]
     tmp = version_dir.with_name(f".{version_dir.name}.tmp-{token}")
     try:
         (tmp / "images").mkdir(parents=True)
+        if source_pdf is not None:
+            shutil.copyfile(source_pdf, tmp / "source.pdf")
         for image in images:
             (tmp / "images" / image.filename).write_bytes(image.png)
         (tmp / "document.md").write_text(render_markdown(blocks), encoding="utf-8")
@@ -37,8 +44,17 @@ def write_version(version_dir: Path, blocks: list[Block], images: list[RenderedI
         raise
     # Windows cannot rename onto an existing directory, so move the old copy aside first.
     old = version_dir.with_name(f".{version_dir.name}.old-{token}")
-    if version_dir.exists():
-        version_dir.rename(old)
-    tmp.rename(version_dir)
+    try:
+        if version_dir.exists():
+            version_dir.rename(old)
+        try:
+            tmp.rename(version_dir)
+        except BaseException:
+            if old.exists():
+                old.rename(version_dir)
+            raise
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     shutil.rmtree(old, ignore_errors=True)
     return version_dir

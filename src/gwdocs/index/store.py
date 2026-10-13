@@ -12,6 +12,7 @@ from gwdocs.index.chunking import chunk_blocks
 from gwdocs.index.embed import Embedder
 from gwdocs.index.schema import VEC_TABLE, check_model, create_vectors, transaction, vectors_ready
 from gwdocs.index.text import embed_input, expand_identifiers
+from gwdocs.index.versions import recompute_statuses
 
 EMBED_BATCH = 256
 
@@ -89,7 +90,10 @@ def _delete_version(conn: sqlite3.Connection, version_key: str) -> None:
 
 
 def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> dict:
-    """Index one `<library>/<doc_id>/<version_id>/` directory, replacing any previous rows for it."""
+    """Index one `<library>/<doc_id>/<version_id>/` directory, replacing any previous rows for it.
+
+    Afterwards the newest version of the document (see `versions.version_rank`) is the current one.
+    """
     started = time.perf_counter()
     version_dir = Path(version_dir).resolve()
     manifest, blocks = load_version(version_dir)
@@ -104,17 +108,16 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
 
     with transaction(conn):
         _ensure_vectors(conn, embedder)
-        previous = conn.execute("SELECT status, products FROM documents WHERE version_key = ?", (version_key,)).fetchone()
+        previous = conn.execute("SELECT products FROM documents WHERE version_key = ?", (version_key,)).fetchone()
         _delete_version(conn, version_key)
-        # Status and products are owned by the version registry; re-indexing keeps what it set.
-        status = previous["status"] if previous else "current"
-        products = manifest.get("products") or (json.loads(previous["products"]) if previous else [])
+        # The manifest owns the product tags; a manifest without the key keeps the indexed ones.
+        products = manifest["products"] if "products" in manifest else (json.loads(previous["products"]) if previous else [])
         conn.execute(
             "INSERT INTO documents(version_key, doc_id, version_id, document_name, release, revision, source_sha256,"
             " products, status, path, ingested_at, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 version_key, manifest["doc_id"], manifest["version_id"], name, manifest.get("release"),
-                manifest.get("revision"), manifest.get("source_sha256"), json.dumps(products), status,
+                manifest.get("revision"), manifest.get("source_sha256"), json.dumps(products), "superseded",
                 str(version_dir), manifest.get("ingested_at"), json.dumps(manifest, ensure_ascii=False),
             ),
         )
@@ -149,18 +152,38 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
             )
             conn.execute(f"INSERT INTO {VEC_TABLE}(chunk_rowid, embedding) VALUES (?, ?)", (rowid, vector))
         _store_cache(conn, fresh)
+        recompute_statuses(conn, manifest["doc_id"])
 
     stats = {"version_key": version_key, "chunks": len(chunks), "embedded": len(fresh), "cached": len(chunks) - len(fresh)}
     _log(f"{version_key}: {stats['chunks']} chunks ({stats['embedded']} embedded) in {time.perf_counter() - started:.1f}s")
     return stats
 
 
-def remove_version(conn: sqlite3.Connection, version_key: str) -> bool:
-    """Delete a version and all its rows; returns False when it was not indexed."""
+def update_metadata(conn: sqlite3.Connection, version_dir, manifest: dict) -> bool:
+    """Refresh an indexed version's manifest, products and path without touching its content rows."""
+    version_key = f"{manifest['doc_id']}/{manifest['version_id']}"
     with transaction(conn):
-        exists = conn.execute("SELECT 1 FROM documents WHERE version_key = ?", (version_key,)).fetchone()
+        row = conn.execute("SELECT products FROM documents WHERE version_key = ?", (version_key,)).fetchone()
+        if row is None:
+            return False
+        products = manifest["products"] if "products" in manifest else json.loads(row["products"])
+        conn.execute(
+            "UPDATE documents SET products = ?, path = ?, ingested_at = ?, manifest = ? WHERE version_key = ?",
+            (json.dumps(products), str(Path(version_dir).resolve()), manifest.get("ingested_at"),
+             json.dumps(manifest, ensure_ascii=False), version_key),
+        )
+        recompute_statuses(conn, manifest["doc_id"])
+    return True
+
+
+def remove_version(conn: sqlite3.Connection, version_key: str) -> bool:
+    """Delete a version and all its rows, promoting the next newest; returns False when it was not indexed."""
+    with transaction(conn):
+        row = conn.execute("SELECT doc_id FROM documents WHERE version_key = ?", (version_key,)).fetchone()
         _delete_version(conn, version_key)
-    return exists is not None
+        if row is not None:
+            recompute_statuses(conn, row["doc_id"])
+    return row is not None
 
 
 def rebuild_vectors(conn: sqlite3.Connection, embedder: Embedder) -> int:

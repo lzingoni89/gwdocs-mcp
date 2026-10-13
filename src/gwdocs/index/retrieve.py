@@ -3,6 +3,8 @@ import json
 import sqlite3
 from pathlib import Path, PureWindowsPath
 
+from gwdocs.index.versions import version_rank
+
 
 def safe_join(base: Path, rel: str) -> Path:
     """Resolve `rel` under `base`, rejecting empty, absolute, drive-qualified and `..` paths."""
@@ -93,13 +95,18 @@ def get_page(conn: sqlite3.Connection, version_key: str, page: int) -> dict:
 
 
 def list_documents(conn: sqlite3.Connection) -> list[dict]:
+    """Every indexed version, grouped by document and newest first."""
     rows = conn.execute(
         "SELECT d.version_key, d.doc_id, d.version_id, d.document_name, d.release, d.revision, d.products, d.status,"
         " d.source_sha256, d.path, d.ingested_at, json_extract(d.manifest, '$.page_count') AS page_count,"
+        " json_extract(d.manifest, '$.pipeline_version') AS pipeline_version,"
         " (SELECT count(*) FROM chunks c WHERE c.version_key = d.version_key) AS chunks"
-        " FROM documents d ORDER BY d.doc_id, d.release DESC, d.version_id DESC"
+        " FROM documents d ORDER BY d.doc_id"
     ).fetchall()
-    return [{**dict(row), "products": json.loads(row["products"])} for row in rows]
+    docs = [{**dict(row), "products": json.loads(row["products"])} for row in rows]
+    docs.sort(key=lambda d: version_rank(d["release"], d["revision"], d["ingested_at"], d["version_key"]), reverse=True)
+    docs.sort(key=lambda d: d["doc_id"])
+    return docs
 
 
 def resolve_image(conn: sqlite3.Connection, version_key: str, image_rel_path: str) -> Path:

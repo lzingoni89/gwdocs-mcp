@@ -129,6 +129,24 @@ def test_lone_closing_braces_join_their_listing(blocks):
     assert [l.strip() for l in code["text"].splitlines()[-3:-1]] == ["}", "}"]
 
 
+def test_version_keeps_source_pdf_pipeline_version_and_products(sample_pdf, tmp_path):
+    from gwdocs.ingest.metadata import file_sha256
+    from gwdocs.ingest.pipeline import PIPELINE_VERSION
+
+    version = ingest_pdf(sample_pdf, tmp_path, pages=[55], products=["integration gateway", "PolicyCenter", "policycenter"])
+    manifest = json.loads((version / "manifest.json").read_text(encoding="utf-8"))
+    assert file_sha256(version / "source.pdf") == manifest["source_sha256"] == file_sha256(sample_pdf)
+    assert manifest["source_file"] == sample_pdf.name
+    assert manifest["pipeline_version"] == PIPELINE_VERSION
+    assert manifest["products"] == ["IntegrationGateway", "PolicyCenter"]
+    # Re-ingesting from the kept copy replaces the version in place and keeps name and tags.
+    assert ingest_pdf(version / "source.pdf", tmp_path, pages=[55]) == version
+    again = json.loads((version / "manifest.json").read_text(encoding="utf-8"))
+    assert again["source_file"] == sample_pdf.name and again["products"] == manifest["products"]
+    assert file_sha256(version / "source.pdf") == manifest["source_sha256"]
+    assert not [p for p in tmp_path.rglob(".*")]  # no temp build left behind
+
+
 def test_quality_report_has_no_split_listings(ingested):
     from gwdocs.ingest.quality import quality_report
 

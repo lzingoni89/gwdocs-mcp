@@ -198,11 +198,12 @@ def test_reindex_is_idempotent_and_uses_the_embedding_cache(index, library):
     assert search(conn, "allowOverwrite", embedder)[0].section_path == [IG, "Build settings"]
 
 
-def test_reindex_keeps_registry_status(index, library):
+def test_reindex_recomputes_status(index, library):
     conn, embedder = index
+    # Status is derived from the versions of a document, so a stale manual flag is corrected.
     conn.execute("UPDATE documents SET status = 'superseded' WHERE doc_id = 'app-events'")
     index_version(conn, library["events"], embedder)
-    assert conn.execute("SELECT status FROM documents WHERE doc_id = 'app-events'").fetchone()[0] == "superseded"
+    assert conn.execute("SELECT status FROM documents WHERE doc_id = 'app-events'").fetchone()[0] == "current"
 
 
 def test_remove_version_deletes_every_row(index):

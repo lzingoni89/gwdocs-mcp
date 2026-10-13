@@ -176,6 +176,36 @@ def test_write_version_overwrites_previous_version_atomically(tmp_path):
     assert json.loads((target / "blocks.jsonl").read_text(encoding="utf-8"))["id"] == "p1-1"
 
 
+def test_write_version_copies_source_pdf_and_restores_old_copy_when_swap_fails(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    import pytest
+
+    from gwdocs.ingest.extract import Block
+    from gwdocs.ingest.writer import write_version
+
+    pdf = tmp_path / "Guide.pdf"
+    pdf.write_bytes(b"%PDF-1.7 fake")
+    target = tmp_path / "lib" / "doc" / "1.0_2026-01-01"
+    blocks = [Block("heading", 1, "# Intro", [0, 0, 1, 1], ["Intro"], "p1-1")]
+    write_version(target, blocks, [], {"v": 1}, source_pdf=pdf)
+    assert (target / "source.pdf").read_bytes() == pdf.read_bytes()
+
+    rename = Path.rename
+
+    def failing_rename(self, dest):
+        if ".tmp-" in self.name:
+            raise PermissionError("locked")
+        return rename(self, dest)
+
+    monkeypatch.setattr(Path, "rename", failing_rename)
+    with pytest.raises(PermissionError):
+        write_version(target, blocks, [], {"v": 2}, source_pdf=pdf)
+    assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
+    assert json.loads((target / "manifest.json").read_text())["v"] == 1
+
+
 def _release_toc():
     return build_toc([
         [1, "Release notes", 340],

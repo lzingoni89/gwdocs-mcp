@@ -1,0 +1,278 @@
+"""Version registry: release ordering, current/superseded, dedup, products and library sync."""
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from test_index_store import FakeEmbedder, b
+
+from gwdocs.index import list_documents, open_index, search
+from gwdocs.index.versions import release_key, version_rank
+from gwdocs.registry import (
+    normalize_products,
+    register_version,
+    remove_document_version,
+    scan_library,
+    set_products,
+    stale_versions,
+    sync_library,
+)
+
+DOC = "billing-guide"
+
+
+def make_version(root: Path, release: str, revision: str = "2026-01-01", *, doc_id: str = DOC, sha: str | None = None,
+                 pipeline: str | None = "1", text: str = "Invoices are grouped into billing plans.", **extra) -> Path:
+    version_dir = root / doc_id / f"{release}_{revision}"
+    version_dir.mkdir(parents=True)
+    path = ("Billing Guide",)
+    blocks = [b("heading", "# Billing Guide", path, 1), b("paragraph", f"{text} Release {release}.", path, 1)]
+    for i, block in enumerate(blocks):
+        block["id"] = f"p1-{i}"
+    manifest = {
+        "doc_id": doc_id, "version_id": version_dir.name, "release": release, "revision": revision,
+        "document_name": "Billing Guide", "title": "Billing Guide",
+        "source_sha256": sha or hashlib.sha256(f"{doc_id}/{release}/{revision}".encode()).hexdigest(),
+        "page_count": 1, "pages_converted": [1], "toc": [], "ingested_at": "2026-10-13T00:00:00+00:00", **extra,
+    }
+    if pipeline is not None:
+        manifest["pipeline_version"] = pipeline
+    (version_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (version_dir / "blocks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in blocks), encoding="utf-8")
+    return version_dir
+
+
+def statuses(conn) -> dict[str, str]:
+    return {row[0]: row[1] for row in conn.execute("SELECT version_key, status FROM documents")}
+
+
+@pytest.fixture
+def conn(tmp_path: Path):
+    conn = open_index(tmp_path / "index.sqlite")
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return tmp_path / "library"
+
+
+# --- pure ordering -------------------------------------------------------------------------------
+
+def test_release_key_is_numeric_and_non_numeric_sorts_lowest():
+    assert release_key("2024.11") == (1, (2024, 11))
+    assert release_key(" 2025.03 ") == (1, (2025, 3))
+    releases = ["2024.11", "Innsbruck", "2024.2", None, "2023.10", "2024.11.1"]
+    assert sorted(releases, key=release_key)[2:] == ["2023.10", "2024.2", "2024.11", "2024.11.1"]
+    assert release_key("Innsbruck") < release_key("1") and release_key(None) < release_key("1")
+
+
+def test_version_rank_breaks_ties_by_revision_then_ingested_at():
+    older = version_rank("2024.11", "2026-01-01", "2026-10-13T00:00:00+00:00")
+    newer_revision = version_rank("2024.11", "2026-09-25", "2026-01-01T00:00:00+00:00")
+    later_ingest = version_rank("2024.11", "2026-01-01", "2026-10-14T00:00:00+00:00")
+    assert older < newer_revision and older < later_ingest
+    assert version_rank("2025.03", None, None) > newer_revision
+    assert version_rank("2024.11", None, None) < older  # a dated revision beats a missing one
+
+
+# --- current vs superseded -----------------------------------------------------------------------
+
+def test_older_version_ingested_after_newer_stays_superseded(conn, root):
+    embedder = FakeEmbedder()
+    new = make_version(root, "2025.03")
+    old = make_version(root, "2024.11", "2026-09-25")
+    assert register_version(conn, new, embedder)["status"] == "indexed"
+    assert register_version(conn, old, embedder)["status"] == "indexed"
+    assert statuses(conn) == {f"{DOC}/2025.03_2026-01-01": "current", f"{DOC}/2024.11_2026-09-25": "superseded"}
+    hits = search(conn, "billing plans", embedder)
+    assert hits and {h.release for h in hits} == {"2025.03"}
+    assert {h.release for h in search(conn, "billing plans", embedder, include_superseded=True)} == {"2025.03", "2024.11"}
+
+
+def test_removing_the_current_version_promotes_the_next(conn, root):
+    embedder = FakeEmbedder()
+    for release in ("2023.10", "2025.03", "2024.11"):
+        register_version(conn, make_version(root, release), embedder)
+    assert statuses(conn)[f"{DOC}/2025.03_2026-01-01"] == "current"
+    result = remove_document_version(conn, root, f"{DOC}/2025.03_2026-01-01")
+    assert result["removed_from_index"] and not result["deleted_files"]
+    assert (root / DOC / "2025.03_2026-01-01").is_dir()
+    assert statuses(conn) == {f"{DOC}/2024.11_2026-01-01": "current", f"{DOC}/2023.10_2026-01-01": "superseded"}
+
+
+def test_other_documents_are_not_affected(conn, root):
+    embedder = FakeEmbedder()
+    register_version(conn, make_version(root, "2024.11", doc_id="other-doc"), embedder)
+    register_version(conn, make_version(root, "2025.03"), embedder)
+    assert set(statuses(conn).values()) == {"current"}
+
+
+# --- dedup ---------------------------------------------------------------------------------------
+
+def test_unchanged_reindex_does_not_call_the_embedder(conn, root):
+    embedder = FakeEmbedder()
+    version = make_version(root, "2024.11")
+    assert register_version(conn, version, embedder)["status"] == "indexed"
+    calls = embedder.calls
+    assert register_version(conn, version, embedder)["status"] == "unchanged"
+    assert embedder.calls == calls
+    assert register_version(conn, version, embedder, force=True)["status"] == "reindexed"
+
+
+def test_new_pipeline_version_or_pages_reindex(conn, root):
+    embedder = FakeEmbedder()
+    version = make_version(root, "2024.11")
+    register_version(conn, version, embedder)
+    manifest_path = version / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["pipeline_version"] = "2"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert register_version(conn, version, embedder)["status"] == "reindexed"
+    # A full ingest replacing a partial one keeps the same PDF hash but must be indexed again.
+    manifest["pages_converted"] = [1, 2]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert register_version(conn, version, embedder)["status"] == "reindexed"
+
+
+def test_same_pdf_under_another_key_is_reported_as_duplicate(conn, root):
+    embedder = FakeEmbedder()
+    first = make_version(root, "2024.11", sha="a" * 64)
+    copy = make_version(root, "2024.11", sha="a" * 64, doc_id="billing-guide-copy")
+    register_version(conn, first, embedder)
+    calls = embedder.calls
+    result = register_version(conn, copy, embedder)
+    assert result["status"] == "duplicate" and result["duplicate_of"] == f"{DOC}/2024.11_2026-01-01"
+    assert embedder.calls == calls
+    assert "billing-guide-copy/2024.11_2026-01-01" not in statuses(conn)
+    assert register_version(conn, copy, embedder, force=True)["status"] == "indexed"
+    assert "billing-guide-copy/2024.11_2026-01-01" in statuses(conn)
+
+
+# --- products ------------------------------------------------------------------------------------
+
+def test_normalize_products():
+    raw = [" policycenter ", "Integration Gateway", "PolicyCenter", "app-events", "", "My  Custom   Tag", "my custom tag"]
+    assert normalize_products(raw) == ["PolicyCenter", "IntegrationGateway", "AppEvents", "My Custom Tag"]
+    assert normalize_products(None) == []
+    assert normalize_products(["BILLINGCENTER", "Claim Center"]) == ["BillingCenter", "ClaimCenter"]
+
+
+def test_set_products_is_reflected_after_reindex(conn, root):
+    embedder = FakeEmbedder()
+    version = make_version(root, "2024.11", products=["PolicyCenter"])
+    register_version(conn, version, embedder)
+    assert set_products(version, ["billing center", "IntegrationGateway"]) == ["BillingCenter", "IntegrationGateway"]
+    manifest = json.loads((version / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["products"] == ["BillingCenter", "IntegrationGateway"] and manifest["release"] == "2024.11"
+    assert not [p.name for p in version.iterdir() if p.name.startswith(".")]  # no temp file left behind
+    calls = embedder.calls
+    assert register_version(conn, version, embedder)["status"] == "unchanged"
+    assert embedder.calls == calls
+    [doc] = list_documents(conn)
+    assert doc["products"] == ["BillingCenter", "IntegrationGateway"]
+    assert search(conn, "billing plans", embedder, product="BillingCenter")
+    assert search(conn, "billing plans", embedder, product="PolicyCenter") == []
+    set_products(version, [])
+    register_version(conn, version, embedder)
+    assert list_documents(conn)[0]["products"] == []
+
+
+# --- library operations --------------------------------------------------------------------------
+
+def test_scan_library_skips_temp_dirs_and_dirs_without_manifest(root):
+    real = make_version(root, "2024.11")
+    make_version(root, "2025.03").rename(root / DOC / ".2025.03_2026-01-01.tmp-abc123")
+    (root / DOC / "empty").mkdir()
+    (root / "index.sqlite").write_bytes(b"")
+    assert scan_library(root) == [real]
+    assert scan_library(root / "missing") == []
+
+
+def test_sync_library_picks_up_new_dirs_and_drops_deleted_ones(conn, root):
+    embedder = FakeEmbedder()
+    old = make_version(root, "2024.11")
+    report = sync_library(conn, root, embedder)
+    assert report["indexed"] == [f"{DOC}/2024.11_2026-01-01"] and report["removed"] == []
+    make_version(root, "2025.03")
+    calls = embedder.calls
+    report = sync_library(conn, root, embedder)
+    assert report["indexed"] == [f"{DOC}/2025.03_2026-01-01"]
+    assert report["unchanged"] == [f"{DOC}/2024.11_2026-01-01"]
+    assert embedder.calls - calls == 1  # only the new version's single chunk
+    assert statuses(conn)[f"{DOC}/2024.11_2026-01-01"] == "superseded"
+    shutil.rmtree(root / DOC / "2025.03_2026-01-01")
+    report = sync_library(conn, root, embedder)
+    assert report["removed"] == [f"{DOC}/2025.03_2026-01-01"]
+    assert statuses(conn) == {f"{DOC}/2024.11_2026-01-01": "current"}
+    assert old.is_dir()
+
+
+def test_sync_library_reports_broken_versions_and_continues(conn, root):
+    good = make_version(root, "2024.11")
+    broken = make_version(root, "2025.03")
+    (broken / "blocks.jsonl").unlink()
+    report = sync_library(conn, root, FakeEmbedder())
+    assert report["indexed"] == [f"{DOC}/2024.11_2026-01-01"]
+    assert [e["path"] for e in report["errors"]] == [str(broken)]
+    assert good.is_dir()
+
+
+@pytest.mark.parametrize(
+    "key", ["", "..", "../outside", f"{DOC}/../../outside", "C:/Windows", "/etc/passwd", DOC, f"{DOC}/a/b", f"{DOC}/.."],
+)
+def test_remove_document_version_rejects_traversal(conn, root, tmp_path, key):
+    make_version(root, "2024.11")
+    (tmp_path / "outside").mkdir()
+    with pytest.raises(ValueError):
+        remove_document_version(conn, root, key, delete_files=True)
+    assert (tmp_path / "outside").is_dir() and (root / DOC / "2024.11_2026-01-01").is_dir()
+
+
+def test_remove_document_version_deletes_files_only_when_asked(conn, root):
+    embedder = FakeEmbedder()
+    version = make_version(root, "2024.11")
+    register_version(conn, version, embedder)
+    result = remove_document_version(conn, root, f"{DOC}/2024.11_2026-01-01", delete_files=True)
+    assert result == {"version_key": f"{DOC}/2024.11_2026-01-01", "removed_from_index": True, "deleted_files": True}
+    assert not version.exists() and root.is_dir()
+    assert statuses(conn) == {}
+    result = remove_document_version(conn, root, f"{DOC}/2024.11_2026-01-01", delete_files=True)
+    assert result["removed_from_index"] is False and result["deleted_files"] is False
+
+
+def test_stale_versions_flags_old_or_missing_pipeline_version(root):
+    current = make_version(root, "2025.03", pipeline="7")
+    old = make_version(root, "2024.11", pipeline="6")
+    legacy = make_version(root, "2023.10", pipeline=None)
+    (old / "source.pdf").write_bytes(b"%PDF-1.7 fake")
+    stale = {item["version_key"]: item for item in stale_versions(root, pipeline_version="7")}
+    assert set(stale) == {f"{DOC}/2024.11_2026-01-01", f"{DOC}/2023.10_2026-01-01"}
+    assert stale[f"{DOC}/2024.11_2026-01-01"]["pipeline_version"] == "6"
+    assert stale[f"{DOC}/2024.11_2026-01-01"]["source_pdf"] == old / "source.pdf"
+    assert stale[f"{DOC}/2023.10_2026-01-01"]["pipeline_version"] is None
+    assert stale[f"{DOC}/2023.10_2026-01-01"]["source_pdf"] is None
+    assert stale[f"{DOC}/2023.10_2026-01-01"]["version_dir"] == legacy
+    assert current.is_dir()
+
+
+def test_stale_versions_defaults_to_the_pipeline_constant(root):
+    from gwdocs.ingest.pipeline import PIPELINE_VERSION
+
+    make_version(root, "2025.03", pipeline=PIPELINE_VERSION)
+    make_version(root, "2024.11", pipeline=PIPELINE_VERSION + "-old")
+    assert [s["version_key"] for s in stale_versions(root)] == [f"{DOC}/2024.11_2026-01-01"]
+
+
+def test_list_documents_reports_registry_fields(conn, root):
+    embedder = FakeEmbedder()
+    register_version(conn, make_version(root, "2024.11", products=["ClaimCenter"]), embedder)
+    register_version(conn, make_version(root, "2025.03", pipeline="2"), embedder)
+    docs = list_documents(conn)
+    assert [(d["release"], d["status"]) for d in docs] == [("2025.03", "current"), ("2024.11", "superseded")]
+    old = docs[1]
+    assert old["products"] == ["ClaimCenter"]
+    assert old["revision"] == "2026-01-01" and old["pipeline_version"] == "1" and old["chunks"] > 0
+    assert docs[0]["pipeline_version"] == "2"

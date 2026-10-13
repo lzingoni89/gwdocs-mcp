@@ -1,4 +1,5 @@
 """End-to-end ingestion of one PDF into `<out_root>/<doc_id>/<version_id>/`."""
+import json
 import sys
 import time
 from collections import Counter, defaultdict
@@ -14,7 +15,11 @@ from gwdocs.ingest.images import select_images
 from gwdocs.ingest.metadata import build_toc, read_metadata
 from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normalize_title
 from gwdocs.ingest.writer import write_version
+from gwdocs.registry import normalize_products
 
+# Bump whenever a change to the ingestion code alters its output, so `registry.stale_versions` can
+# list the versions to re-ingest from their `source.pdf`.
+PIPELINE_VERSION = "1"
 # Full documents are converted in runs of this many pages to bound memory and report progress.
 RUN_PAGES = 20
 MAX_HEADING_DEPTH = 6
@@ -71,10 +76,19 @@ def _finalize(blocks: list[Block]) -> tuple[list[Block], dict[str, int]]:
     return blocks, dropped
 
 
-def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None) -> Path:
+def _previous_manifest(version_dir: Path) -> dict:
+    try:
+        return json.loads((version_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None, products: list[str] | None = None) -> Path:
     """Convert a PDF into markdown, blocks, images and a manifest; return the version directory.
 
     `pages` (1-based) restricts conversion, mainly for tests; by default every page is converted.
+    `products` tags the version (normalized); when omitted, a re-ingest keeps the previous tags.
+    The PDF is kept as `source.pdf` in the version directory.
     """
     started = time.perf_counter()
     pdf_path, out_root = Path(pdf_path), Path(out_root)
@@ -103,8 +117,15 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None) -> Path:
 
         blocks, dropped = _finalize(blocks)
         images = [b.image for b in blocks if b.kind == "image"]
+        version_dir = out_root / meta.doc_id / meta.version_id
+        previous = _previous_manifest(version_dir)
+        # Re-ingesting the same PDF (e.g. from the kept source.pdf) keeps its original file name.
+        same_pdf = previous.get("source_sha256") == meta.source_sha256
         manifest = {
             **meta.to_dict(),
+            "source_file": previous.get("source_file") if same_pdf and previous.get("source_file") else meta.source_file,
+            "products": normalize_products(previous.get("products") if products is None else products),
+            "pipeline_version": PIPELINE_VERSION,
             "toc": [asdict(entry) for entry in toc],
             "pages_converted": selected,
             "counts": {
@@ -117,6 +138,7 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None) -> Path:
             "ingest_seconds": round(time.perf_counter() - started, 2),
             "tools": _tool_versions(),
         }
-        version_dir = write_version(out_root / meta.doc_id / meta.version_id, blocks, images, manifest)
+    # Written after closing the PDF: Windows cannot swap a version directory holding an open source.pdf.
+    version_dir = write_version(version_dir, blocks, images, manifest, source_pdf=pdf_path)
     _log(f"{meta.doc_id}: wrote {version_dir} ({len(blocks)} blocks, {len(images)} images) in {manifest['ingest_seconds']}s")
     return version_dir
