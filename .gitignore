@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+spike/out/
+# Generated knowledge base (confidential Guidewire content, rebuildable from PDFs)
+library/
+*.sqlite
+*.sqlite-*
