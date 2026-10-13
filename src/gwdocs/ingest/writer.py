@@ -1,11 +1,27 @@
 """Render blocks to markdown and write a document version directory atomically."""
 import json
 import shutil
+import time
 import uuid
 from pathlib import Path
 
 from gwdocs.ingest.extract import Block
 from gwdocs.ingest.images import RenderedImage
+
+# Seconds to wait before each retry of a swap rename that Windows denied: antivirus scanners and the
+# search indexer briefly lock freshly written files.
+RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
+
+
+def _rename(src: Path, dest: Path) -> None:
+    for delay in (*RENAME_RETRY_DELAYS, None):
+        try:
+            src.rename(dest)
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
 def render_markdown(blocks: list[Block]) -> str:
@@ -46,12 +62,12 @@ def write_version(
     old = version_dir.with_name(f".{version_dir.name}.old-{token}")
     try:
         if version_dir.exists():
-            version_dir.rename(old)
+            _rename(version_dir, old)
         try:
-            tmp.rename(version_dir)
+            _rename(tmp, version_dir)
         except BaseException:
             if old.exists():
-                old.rename(version_dir)
+                _rename(old, version_dir)
             raise
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

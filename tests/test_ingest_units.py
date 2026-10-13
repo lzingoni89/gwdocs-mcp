@@ -200,8 +200,35 @@ def test_write_version_copies_source_pdf_and_restores_old_copy_when_swap_fails(t
         return rename(self, dest)
 
     monkeypatch.setattr(Path, "rename", failing_rename)
+    monkeypatch.setattr("gwdocs.ingest.writer.RENAME_RETRY_DELAYS", (0, 0))
     with pytest.raises(PermissionError):
         write_version(target, blocks, [], {"v": 2}, source_pdf=pdf)
+    assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
+    assert json.loads((target / "manifest.json").read_text())["v"] == 1
+
+
+def test_write_version_retries_a_swap_blocked_for_a_moment(tmp_path, monkeypatch):
+    """Antivirus or search indexers briefly lock freshly written files on Windows."""
+    import json
+    from pathlib import Path
+
+    from gwdocs.ingest.extract import Block
+    from gwdocs.ingest.writer import write_version
+
+    target = tmp_path / "lib" / "doc" / "1.0_2026-01-01"
+    blocks = [Block("heading", 1, "# Intro", [0, 0, 1, 1], ["Intro"], "p1-1")]
+    rename, failures = Path.rename, []
+
+    def flaky_rename(self, dest):
+        if ".tmp-" in self.name and len(failures) < 2:
+            failures.append(self.name)
+            raise PermissionError("[WinError 5] Access is denied")
+        return rename(self, dest)
+
+    monkeypatch.setattr(Path, "rename", flaky_rename)
+    monkeypatch.setattr("gwdocs.ingest.writer.RENAME_RETRY_DELAYS", (0, 0, 0))
+    write_version(target, blocks, [], {"v": 1})
+    assert len(failures) == 2
     assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
     assert json.loads((target / "manifest.json").read_text())["v"] == 1
 
