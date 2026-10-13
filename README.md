@@ -1,0 +1,68 @@
+# gwdocs — Guidewire documentation knowledge base
+
+Local, versioned, searchable copy of the licensed Guidewire documentation (exported as PDF), exposed to
+coding agents through an MCP server and the `guidewire-docs` skill. Everything runs locally; no document
+content leaves the machine.
+
+## How it works
+
+```
+PDF ──ingest──▶ library/<doc_id>/<version_id>/     ──sync──▶ library/index.sqlite ──▶ MCP server
+               document.md, blocks.jsonl, images/,            FTS5 + sqlite-vec          (gwdocs-mcp)
+               manifest.json, source.pdf                      hybrid search
+```
+
+- **Ingest** (`gwdocs.ingest`): Docling for structure and tables, PyMuPDF re-extraction for code blocks,
+  PDF outline for section paths, cover page for release/revision. Real images are saved and referenced;
+  repeated page decorations are dropped. The original PDF is kept as `source.pdf`.
+- **Index** (`gwdocs.index`): section-aware chunks, BM25 + local embeddings (`BAAI/bge-base-en-v1.5`,
+  override with `GWDOCS_EMBED_MODEL`) fused with RRF and an exact-identifier boost. Embeddings are cached
+  by content, so re-ingesting a new revision only embeds what changed.
+- **Versions** (`gwdocs.registry`): one `current` version per document (highest release, then revision);
+  older versions stay queryable as `superseded`.
+
+The library and index are gitignored: they contain licensed content and can be rebuilt from the PDFs.
+
+## Setup
+
+```bash
+py -m pip install --user uv
+py -m uv venv --python 3.12 .venv
+py -m uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
+```
+
+## Usage
+
+```bash
+.venv/Scripts/gwdocs.exe ingest "<pdf-or-folder>" --product PolicyCenter   # add/update documents (indexes too)
+.venv/Scripts/gwdocs.exe list
+.venv/Scripts/gwdocs.exe search "allowOverwrite" --release 2024.11
+.venv/Scripts/gwdocs.exe check <doc_id>/<version_id>                     # extraction quality report
+.venv/Scripts/gwdocs.exe --help                                          # sync, products, remove, stale, ...
+```
+
+Ingestion runs on CPU: expect about 3 s per page; indexing about 2–3 chunks per second.
+
+## Agent integration
+
+MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`):
+
+```json
+"gwdocs": {
+  "command": "C:/gw/gwdocs-mcp/.venv/Scripts/gwdocs-mcp.exe",
+  "env": { "GWDOCS_HOME": "C:/gw/gwdocs-mcp/library", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1" },
+  "lifecycle": "lazy", "exposure": "direct", "timeout": 120
+}
+```
+
+Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`.
+Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
+Guidewire task. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
+
+## Tests
+
+```bash
+GWDOCS_SAMPLE_PDF="<path to a Guidewire PDF>" .venv/Scripts/python.exe -m pytest -q -m "not slow"
+```
+
+Tests needing the licensed sample PDF skip when `GWDOCS_SAMPLE_PDF` is unset.

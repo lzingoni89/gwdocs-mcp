@@ -25,7 +25,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - [x] 5. Versioning registry (hash, release/revision, supersede, reindex)
 - [x] 6. CLI: ingest, reindex, list, search
 - [x] 7. MCP server: search_docs, get_section, get_page, list_documents, get_image
-- [ ] 8. Skill + MCP registration in Pi
+- [x] 8. Skill + MCP registration in Pi
 - [ ] 9. End-to-end validation with real questions
 
 ## Evidence
@@ -37,6 +37,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Task 6: `gwdocs` CLI (ingest/sync/list/search/section/page/check/products/remove/stale/reingest-stale/reindex) in src/gwdocs/cli.py; `PIPELINE_VERSION` moved to light `gwdocs.ingest.version` and `gwdocs.ingest.ingest_pdf` resolved lazily so light commands never import Docling/torch (`--help` 0.76s). `pytest -m "not slow"` 140 passed.
 - Task 3 re-run (current pipeline): 348 pages in 1063s, 5297 blocks, 61 images, 475 code blocks, page_continuations 0, TOC 228/229. 'Pages without blocks' rose to 43 because long listings (JSON schemas/App Events payload examples, up to p221-241 = 75k chars) are now whole blocks starting on their first page — expected. Watch in task 9: oversized code chunks (embedding sees only the start).
 - Task 7: stdio MCP server (`mcp` SDK 2.3 `MCPServer`; FastMCP renamed) with search_docs, get_section (paged, fence-safe), get_page, list_documents, get_image, get_toc; no docling/torch at startup (~1.5s), embedder warm-up thread. `gwdocs-mcp.exe` installed. `pytest -m "not slow"` 162 passed.
+- Task 8: full index built with `gwdocs sync`: 1081 chunks in 410s. Registered `gwdocs` in ~/.gentle-shell/agent/mcp.json (backup mcp.json.bak-gwdocs; exposure direct, lazy, HF offline env); `pi mcp list` -> `gwdocs: connected, 6 tools (direct, global)`. Skill `skills/guidewire-docs/SKILL.md` copied to ~/.gentle-shell/agent/skills/guidewire-docs. README added.
 
 ## Resume here (paused 2026-10-13 at user request)
 1. Re-run full ingest of the sample PDF (pending from task 3) — launch it as a standalone background command, then verify the log exists.
