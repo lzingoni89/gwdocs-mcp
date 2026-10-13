@@ -32,6 +32,12 @@ def test_consecutive_blocks_of_one_section_share_a_chunk():
     assert chunks[0].section_path == ("Guide", "Intro")
 
 
+def test_chunk_page_range_includes_block_page_end():
+    listing = block("code", "```\na\nb\n```", page=53) | {"page_end": 54}
+    chunks = chunk_blocks([block("paragraph", "intro", page=53), listing])
+    assert (chunks[0].page_start, chunks[0].page_end) == (53, 54)
+
+
 def test_section_change_starts_a_new_chunk():
     chunks = chunk_blocks([block("paragraph", "alpha"), block("paragraph", "beta", path=("Guide", "Other"))])
     assert [c.text for c in chunks] == ["alpha", "beta"]

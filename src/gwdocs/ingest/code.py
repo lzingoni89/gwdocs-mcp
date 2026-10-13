@@ -19,6 +19,12 @@ class Span(NamedTuple):
     text: str
 
 
+class CodeLayout(NamedTuple):
+    text: str
+    x0: float  # left edge (points) of the least indented line, i.e. column 0 of `text`
+    char_width: float  # average glyph width (points); 0 when unknown
+
+
 def page_spans(page: pymupdf.Page, rect: pymupdf.Rect) -> list[dict]:
     """Raw PyMuPDF text spans inside `rect`, padded slightly."""
     clip = pymupdf.Rect(rect.x0 - CLIP_PADDING, rect.y0 - CLIP_PADDING, rect.x1 + CLIP_PADDING, rect.y1 + CLIP_PADDING)
@@ -41,14 +47,19 @@ def to_spans(raw_spans: list[dict]) -> list[Span]:
 
 
 def rebuild_code_text(spans: list[Span]) -> str:
-    """Rebuild lines, blank lines and leading indentation from span positions.
+    """Rebuild lines, blank lines and leading indentation from span positions."""
+    return layout_code(spans).text
+
+
+def layout_code(spans: list[Span]) -> CodeLayout:
+    """Code text rebuilt from spans, with the geometry needed to join it to another fragment.
 
     Indentation is measured in average character widths from the leftmost glyph of the block,
     which is exact for the monospaced fonts used in code samples.
     """
     spans = [s for s in spans if s.text.strip()]
     if not spans:
-        return ""
+        return CodeLayout("", 0.0, 0.0)
     char_width = sum(s.x1 - s.x0 for s in spans) / sum(len(s.text) for s in spans)
 
     rows: list[list[Span]] = []
@@ -80,7 +91,23 @@ def rebuild_code_text(spans: list[Span]) -> str:
         if i and line_height:
             out.extend([""] * max(0, round(gaps[i - 1] / line_height) - 1))
         out.append(" " * round((start - min_x) / char_width) + text)
-    return "\n".join(out)
+    return CodeLayout("\n".join(out), min_x, char_width)
+
+
+def join_code(first: CodeLayout, second: CodeLayout) -> CodeLayout:
+    """Append `second` to `first`, keeping their relative indentation.
+
+    Each part is indented by its offset from the leftmost of the two origins, so a continuation
+    that starts further right (or left) than the first part keeps its nesting.
+    """
+    char_width = first.char_width or second.char_width
+    x0 = min(first.x0, second.x0)
+
+    def shifted(part: CodeLayout) -> list[str]:
+        pad = " " * max(0, round((part.x0 - x0) / char_width)) if char_width else ""
+        return [pad + line if line else line for line in part.text.splitlines()]
+
+    return CodeLayout("\n".join(shifted(first) + shifted(second)), x0, char_width)
 
 
 def detect_language(code: str) -> str:

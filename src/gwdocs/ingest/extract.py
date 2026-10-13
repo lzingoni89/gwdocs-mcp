@@ -19,12 +19,14 @@ from docling_core.types.doc import (
 )
 from docling_core.types.doc.document import DoclingDocument
 
-from gwdocs.ingest.code import detect_language, is_monospace, page_spans, rebuild_code_text, to_spans
+from gwdocs.ingest.code import CodeLayout, detect_language, is_monospace, join_code, layout_code, page_spans, to_spans
 from gwdocs.ingest.images import RenderedImage, render_picture
 
 NOTE_PREFIX = re.compile(r"^(IMPORTANT|NOTE|WARNING|CAUTION|TIP|Important|Note|Warning|Caution|Tip):")
 # Vertical gap (points) under which two code fragments are treated as one listing.
 CODE_MERGE_GAP = 12.0
+# A code fragment made only of closing punctuation (e.g. a lone "}") ends the listing before it.
+_CLOSERS = re.compile(r"[\s})\];,]+")
 _SKIPPED_LABELS = {DocItemLabel.PAGE_HEADER, DocItemLabel.PAGE_FOOTER, DocItemLabel.DOCUMENT_INDEX}
 
 
@@ -37,12 +39,18 @@ class Block:
     section_path: list[str] = field(default_factory=list)
     id: str = ""
     image: RenderedImage | None = field(default=None, repr=False)
+    page_end: int = 0  # last page of a block continued across page breaks; defaults to `page`
+    code: CodeLayout | None = field(default=None, repr=False)  # unfenced code of code blocks
+
+    def __post_init__(self):
+        self.page_end = self.page_end or self.page
 
     def to_json(self) -> dict:
         return {
             "id": self.id,
             "kind": self.kind,
             "page": self.page,
+            "page_end": self.page_end,
             "section_path": self.section_path,
             "text": self.text,
             "bbox": [round(v, 2) for v in self.bbox],
@@ -95,12 +103,16 @@ def _inline_text(doc: DoclingDocument, group: GroupItem) -> tuple[str, list]:
     return " ".join(p for p in parts if p), provs
 
 
-def _fence(code: str) -> str:
-    return f"```{detect_language(code)}\n{code}\n```"
+def _fence(code: str, lang: str | None = None) -> str:
+    return f"```{detect_language(code) if lang is None else lang}\n{code}\n```"
 
 
-def _code_text(page: pymupdf.Page, rect: pymupdf.Rect) -> str:
-    return rebuild_code_text(to_spans(page_spans(page, rect)))
+def _fence_lang(fenced: str) -> str:
+    return fenced.split("\n", 1)[0].removeprefix("```")
+
+
+def _code_layout(page: pymupdf.Page, rect: pymupdf.Rect) -> CodeLayout:
+    return layout_code(to_spans(page_spans(page, rect)))
 
 
 def _text_block(kind: str, text: str, list_depth: int, item) -> str:
@@ -157,15 +169,19 @@ def extract_blocks(doc: DoclingDocument, pdf: pymupdf.Document) -> list[Block]:
             if not text:
                 continue
             kind = _classify(item, text, pdf_page, rect)
+            code = None
             if kind == "code":
                 # Docling flattens code; fall back to its text only when PyMuPDF finds nothing.
-                body = _fence(_code_text(pdf_page, rect) or item.text)
+                code = _code_layout(pdf_page, rect)
+                if not code.text:
+                    code = CodeLayout(item.text, rect.x0, 0.0)
+                body = _fence(code.text)
             elif kind == "paragraph" and item.label in (DocItemLabel.SECTION_HEADER, DocItemLabel.TITLE):
                 body = f"**{text}**"
             else:
                 body = _text_block(kind, text, list_depth, item)
-            blocks.append(Block(kind, page_no, body, list(rect)))
-    return _merge_code(_reorder_code_in_lists(blocks), pdf)
+            blocks.append(Block(kind, page_no, body, list(rect), code=code))
+    return merge_lone_closers(_merge_code(_reorder_code_in_lists(blocks), pdf))
 
 
 def _reorder_code_in_lists(blocks: list[Block]) -> list[Block]:
@@ -196,9 +212,53 @@ def _merge_code(blocks: list[Block], pdf: pymupdf.Document) -> list[Block]:
             and -2 <= block.bbox[1] - prev.bbox[3] <= CODE_MERGE_GAP
         ):
             rect = pymupdf.Rect(prev.bbox) | pymupdf.Rect(block.bbox)
-            code = _code_text(pdf[block.page - 1], rect)
-            if code:
-                prev.bbox, prev.text = list(rect), _fence(code)
+            code = _code_layout(pdf[block.page - 1], rect)
+            if code.text:
+                prev.bbox, prev.text, prev.code = list(rect), _fence(code.text), code
                 continue
+        out.append(block)
+    return out
+
+
+def _joinable(prev: Block | None, block: Block) -> bool:
+    return prev is not None and block.kind == prev.kind == "code" and block.code is not None and prev.code is not None
+
+
+def merge_lone_closers(blocks: list[Block]) -> list[Block]:
+    """Fold code fragments made only of closing punctuation into the code block before them.
+
+    The two parts are joined in their vertical order on the page, since Docling sometimes emits
+    such a fragment before the one above it.
+    """
+    out: list[Block] = []
+    for block in blocks:
+        prev = out[-1] if out else None
+        if _joinable(prev, block) and block.page == prev.page and _CLOSERS.fullmatch(block.code.text):
+            upper, lower = (prev, block) if prev.bbox[1] <= block.bbox[1] else (block, prev)
+            code = join_code(upper.code, lower.code)
+            lang = _fence_lang(prev.text) or None
+            prev.code, prev.text = code, _fence(code.text, lang)
+            prev.bbox = list(pymupdf.Rect(prev.bbox) | pymupdf.Rect(block.bbox))
+            continue
+        out.append(block)
+    return out
+
+
+def merge_page_continuations(blocks: list[Block]) -> list[Block]:
+    """Join code listings split by page breaks.
+
+    `blocks` must already be free of page furniture (decoration images, running headers), so a
+    code block directly followed by a code block on the next page is one listing: the last body
+    block of a page continued by the first body block of the next. The merged block keeps the
+    first page, bbox and fence language and records the last page in `page_end`.
+    """
+    out: list[Block] = []
+    for block in blocks:
+        prev = out[-1] if out else None
+        if _joinable(prev, block) and block.page == prev.page_end + 1:
+            code = join_code(prev.code, block.code)
+            prev.code, prev.text = code, _fence(code.text, _fence_lang(prev.text) or None)
+            prev.page_end = block.page_end
+            continue
         out.append(block)
     return out

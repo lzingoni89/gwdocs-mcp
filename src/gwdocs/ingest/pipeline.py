@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from gwdocs.ingest.extract import Block, extract_blocks, make_converter
+from gwdocs.ingest.extract import Block, extract_blocks, make_converter, merge_page_continuations
 from gwdocs.ingest.images import select_images
 from gwdocs.ingest.metadata import build_toc, read_metadata
 from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normalize_title
@@ -46,10 +46,11 @@ def _tool_versions() -> dict:
 
 
 def _finalize(blocks: list[Block]) -> tuple[list[Block], dict[str, int]]:
-    """Drop decoration images, name kept ones, render headings and assign block ids."""
+    """Drop decoration images, join code split by page breaks, name images, render headings, assign ids."""
     kept, dropped = select_images([b.image for b in blocks if b.kind == "image"])
     kept_ids = {id(image) for image in kept}
-    blocks = [b for b in blocks if b.kind != "image" or id(b.image) in kept_ids]
+    # Page logos sit between a listing and its continuation, so join only once they are gone.
+    blocks = merge_page_continuations([b for b in blocks if b.kind != "image" or id(b.image) in kept_ids])
 
     per_page: Counter = Counter()
     for block in blocks:

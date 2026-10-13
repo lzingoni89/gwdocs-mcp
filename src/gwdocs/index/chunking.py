@@ -20,6 +20,7 @@ class _Unit:
     kind: str
     page: int
     text: str
+    page_end: int = 0  # last page of a block continued across page breaks; 0 means same as page
 
 
 def _is_table_row(line: str) -> bool:
@@ -68,7 +69,7 @@ def _split_words(text: str, max_chars: int) -> list[str]:
 def _units(block: dict, max_chars: int) -> list[_Unit]:
     kind, page, text = block["kind"], block["page"], block["text"]
     if len(text) <= max_chars or kind in ("code", "image", "heading"):
-        return [_Unit(kind, page, text)]
+        return [_Unit(kind, page, text, block.get("page_end", page))]
     if kind == "table":
         return [_Unit(kind, page, piece) for piece in split_table(text, max_chars)]
     return [_Unit(kind, page, piece) for piece in _split_words(text, max_chars)]
@@ -78,7 +79,7 @@ def _make_chunk(path: tuple[str, ...], units: list[_Unit]) -> Chunk:
     return Chunk(
         section_path=path,
         page_start=min(u.page for u in units),
-        page_end=max(u.page for u in units),
+        page_end=max(max(u.page, u.page_end) for u in units),
         kinds=tuple(dict.fromkeys(u.kind for u in units)),
         text=SEPARATOR.join(u.text for u in units),
     )

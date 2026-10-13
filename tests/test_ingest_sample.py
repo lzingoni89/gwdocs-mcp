@@ -9,7 +9,8 @@ from gwdocs.ingest import ingest_pdf
 
 pytestmark = pytest.mark.sample_pdf
 
-PROBE_PAGES = [13, 14, 37, 55, 167]
+# 53-54, 68-69 and 85-86 hold code listings split by a page break.
+PROBE_PAGES = [13, 14, 37, 53, 54, 55, 68, 69, 85, 86, 167]
 RUNNING_HEADER = "Guidewire Cloud Platform 2024.11 Integration Gateway Framework"
 
 
@@ -92,3 +93,45 @@ def test_real_images_kept_and_repeated_logo_dropped(ingested, blocks, manifest):
     assert manifest["counts"]["images_dropped"]["decoration"] >= len(PROBE_PAGES)
     for b in image_blocks:
         assert re.fullmatch(r"!\[[^\]]+\]\(images/p\d+_\d+\.png\)", b["text"])
+
+
+def _continued(blocks, page):
+    """The code block of `page` that continues on the next page."""
+    [code] = [b for b in blocks if b["kind"] == "code" and (b["page"], b["page_end"]) == (page, page + 1)]
+    return code
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def test_p53_listing_continues_on_p54_with_its_nesting(blocks):
+    code = _continued(blocks, 53)
+    lines = code["text"].splitlines()
+    param = next(l for l in lines if l.strip() == ".param()")
+    end_param = next(l for l in lines if l.strip() == ".endParam()")
+    assert _indent(end_param) == _indent(param) > 0
+    assert not any(b["kind"] == "code" and b["text"].splitlines()[1].strip() == ".endParam()" for b in blocks)
+
+
+def test_p68_yaml_continues_on_p69_with_its_nesting(blocks):
+    code = _continued(blocks, 68)
+    assert code["text"].startswith("```yaml\n")
+    lines = code["text"].splitlines()
+    test2 = next(l for l in lines if l.strip() == "- path: /test2")
+    test3 = next(l for l in lines if l.strip() == "- path: /test3")
+    assert _indent(test3) == _indent(test2)
+
+
+def test_lone_closing_braces_join_their_listing(blocks):
+    assert not [b for b in blocks if b["kind"] == "code" and b["text"].splitlines()[1:-1] in (["}"], ["    }"])]
+    code = _continued(blocks, 85)
+    assert [l.strip() for l in code["text"].splitlines()[-3:-1]] == ["}", "}"]
+
+
+def test_quality_report_has_no_split_listings(ingested):
+    from gwdocs.ingest.quality import quality_report
+
+    report = quality_report(ingested)
+    assert report["code"]["page_continuations"] == 0
+    assert report["pages"]["converted"] == len(PROBE_PAGES)
