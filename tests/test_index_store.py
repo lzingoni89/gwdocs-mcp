@@ -249,6 +249,15 @@ def test_root_section_children_are_direct_only(index):
     assert [c["title"] for c in get_section(conn, sid)["children"]] == ["Build settings", "Camel routes", "Notes"]
 
 
+def test_section_reports_its_nearest_parent(index):
+    conn, _ = index
+    root = conn.execute("SELECT section_id FROM sections WHERE depth = 1 AND title = ?", (IG,)).fetchone()[0]
+    build = get_section(conn, root)["children"][0]
+    parent = get_section(conn, build["section_id"])["parent"]
+    assert (parent["section_id"], parent["title"]) == (root, IG)
+    assert get_section(conn, root)["parent"] is None
+
+
 def test_get_page_rebuilds_markdown_with_section_markers(index):
     conn, _ = index
     page = get_page(conn, "integration-gateway-framework/2024.11_r1", 2)

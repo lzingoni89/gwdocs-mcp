@@ -236,6 +236,7 @@ class DocsService:
             "section_id": section["section_id"], "title": section["title"], "path": " > ".join(section["path"]),
             "document_name": section["document_name"], "doc_id": section["doc_id"], "release": section["release"],
             "version_key": section["version_key"], "pages": _pages(section["page_start"], section["page_end"]),
+            "parent_section_id": section["parent"]["section_id"] if section["parent"] else None,
             "children": [{"section_id": c["section_id"], "title": c["title"]} for c in section["children"]],
             "include_subsections": include_subsections, "offset": offset, "total_chars": len(markdown),
             "next_offset": next_offset, "markdown": text,
@@ -359,7 +360,8 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         """Read a documentation section as markdown (text, tables, code listings, image references).
 
         Returns its path, document, release, pages and child sections (section_id + title; read them with
-        another get_section call or include_subsections=true). Long sections are paginated on block
+        another get_section call or include_subsections=true). When a hit is too narrow, read
+        `parent_section_id` (null at the top level) for the surrounding context. Long sections are paginated on block
         boundaries: when `next_offset` is not null, call again with offset=next_offset for the rest.
         Images appear as `![alt](images/...)`; fetch them with get_image.
         """

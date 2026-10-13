@@ -196,6 +196,7 @@ async def test_get_section_returns_metadata_children_and_markdown(server):
     assert data["path"] == "Integration Guide > Build settings" and data["document_name"] == TITLE
     assert data["release"] == "2024.11" and data["version_key"] == KEY and data["pages"] == "2"
     assert data["children"] == [{"section_id": ids[ADVANCED], "title": "Advanced"}]
+    assert payload(await call(server, "get_section", section_id=ids[ADVANCED]))["parent_section_id"] == ids[BUILD]
     assert data["markdown"].startswith("## Build settings") and "Advanced settings" not in data["markdown"]
     assert data["next_offset"] is None and data["offset"] == 0
     nested = payload(await call(server, "get_section", section_id=ids[BUILD], include_subsections=True))

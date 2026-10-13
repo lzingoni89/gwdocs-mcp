@@ -20,7 +20,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 |------|-----|
 | `list_documents` | First call in a session: which documents, releases (`2024.11`, ...) and products are available. |
 | `search_docs` | Hybrid search. Query in English with exact identifiers (`allowOverwrite`, `ig.rest.global.spec_copy`, `RouteBuilder`, entity names) or a natural-language question. Filter with `product`, `release` or `doc_id`. |
-| `get_section` | Read the whole section behind a hit (`section_id`). Page through long sections with `offset`/`next_offset`. |
+| `get_section` | Read the whole section behind a hit (`section_id`). Page through long sections with `offset`/`next_offset`; widen a narrow hit with `parent_section_id`. |
 | `get_toc` | Browse a document's structure when the right search terms are unknown. |
 | `get_page` | Read one PDF page, for exact citation or when a hit spans pages. |
 | `get_image` | View an architecture diagram or screenshot referenced as `![...](images/pN_M.png)`. |

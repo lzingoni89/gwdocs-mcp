@@ -26,7 +26,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - [x] 6. CLI: ingest, reindex, list, search
 - [x] 7. MCP server: search_docs, get_section, get_page, list_documents, get_image
 - [x] 8. Skill + MCP registration in Pi
-- [ ] 9. End-to-end validation with real questions
+- [x] 9. End-to-end validation with real questions
 
 ## Evidence
 - Task 1: `pytest -q` 2 passed; commit be698be.
@@ -38,8 +38,9 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Task 3 re-run (current pipeline): 348 pages in 1063s, 5297 blocks, 61 images, 475 code blocks, page_continuations 0, TOC 228/229. 'Pages without blocks' rose to 43 because long listings (JSON schemas/App Events payload examples, up to p221-241 = 75k chars) are now whole blocks starting on their first page — expected. Watch in task 9: oversized code chunks (embedding sees only the start).
 - Task 7: stdio MCP server (`mcp` SDK 2.3 `MCPServer`; FastMCP renamed) with search_docs, get_section (paged, fence-safe), get_page, list_documents, get_image, get_toc; no docling/torch at startup (~1.5s), embedder warm-up thread. `gwdocs-mcp.exe` installed. `pytest -m "not slow"` 162 passed.
 - Task 8: full index built with `gwdocs sync`: 1081 chunks in 410s. Registered `gwdocs` in ~/.gentle-shell/agent/mcp.json (backup mcp.json.bak-gwdocs; exposure direct, lazy, HF offline env); `pi mcp list` -> `gwdocs: connected, 6 tools (direct, global)`. Skill `skills/guidewire-docs/SKILL.md` copied to ~/.gentle-shell/agent/skills/guidewire-docs. README added.
+- Task 9: `spike/eval_search.py` over 18 real queries (identifiers, natural language, 75k-char App Events payload, one Spanish query; queries kept in gitignored library/eval_queries.json): hit@1 18/18, ~0.07s per warm query (first ~13s model load). `spike/e2e_mcp.py` over real stdio server: connect 1.7s, search, get_section (77k-char section in 5 slices, fences balanced), get_toc, get_page, get_image (png), traversal rejected. Found narrow hits lacked a way up: added `parent` to `get_section` / `parent_section_id` to the MCP tool (RED->GREEN). Fast suite 163 passed; slow suite 2 passed.
 
-## Resume here (paused 2026-10-13 at user request)
-1. Re-run full ingest of the sample PDF (pending from task 3) — launch it as a standalone background command, then verify the log exists.
-2. Task 6 CLI (`gwdocs ingest <pdf> --product ...`, `reindex`/sync, `list`, `search`, `check` quality, `remove`, `stale`).
-3. Tasks 7-9 as planned.
+## Follow-ups (not blocking)
+- Oversized code chunks (up to 75k chars) are embedded only by their start; search still found them via FTS in the eval. Revisit if semantic recall on long listings proves weak.
+- First search after server start waits for model load (~13s on CPU).
+- Only one document ingested so far; ingest the remaining ~19 PDFs with `gwdocs ingest <folder> --product ...` (~18 min per 350 pages + ~7 min indexing).

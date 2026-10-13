@@ -45,6 +45,9 @@ def get_section(conn: sqlite3.Connection, section_id: str, include_subsections: 
     children = [
         s for s, p in zip(descendants, paths) if not any(len(q) < len(p) and p[: len(q)] == q for q in paths)
     ]
+    # The parent is the nearest indexed ancestor, so callers can widen a narrow hit.
+    ancestors = [s for s in others if (p := json.loads(s["path"])) == path[: len(p)] and len(p) < len(path)]
+    parent = max(ancestors, key=lambda s: len(json.loads(s["path"])), default=None)
     included = [row, *descendants] if include_subsections else [row]
     blocks = conn.execute(
         "SELECT text, page FROM blocks WHERE section_id IN (SELECT value FROM json_each(?)) ORDER BY ord",
@@ -63,6 +66,7 @@ def get_section(conn: sqlite3.Connection, section_id: str, include_subsections: 
         "page_start": min(pages),
         "page_end": max(pages),
         "markdown": "\n\n".join(b["text"] for b in blocks),
+        "parent": _section_summary(parent) if parent is not None else None,
         "children": [_section_summary(s) for s in children],
     }
 
