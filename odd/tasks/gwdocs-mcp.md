@@ -18,8 +18,8 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - p13-14: architecture page with a real image
 
 ## Tasks
-- [ ] 1. Scaffold project (git, pyproject, package layout, pytest, config for library dir)
-- [ ] 2. Ingestion pipeline: PDF -> markdown + images + manifest (hybrid Docling/PyMuPDF, TOC section paths, metadata), with tests on probe pages
+- [x] 1. Scaffold project (git, pyproject, package layout, pytest, config for library dir)
+- [x] 2. Ingestion pipeline: PDF -> markdown + images + manifest (hybrid Docling/PyMuPDF, TOC section paths, metadata), with tests on probe pages
 - [ ] 3. Full-document ingestion run of the sample PDF, measure time, inspect quality
 - [ ] 4. Chunking + SQLite index (FTS5 + sqlite-vec + bge-m3) with hybrid search
 - [ ] 5. Versioning registry (hash, release/revision, supersede, reindex)
@@ -29,3 +29,5 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - [ ] 9. End-to-end validation with real questions
 
 ## Evidence
+- Task 1: `pytest -q` 2 passed; commit be698be.
+- Task 2: `pytest -q` with sample PDF 24 passed (17 pass / 7 skip without it); 5 probe pages in ~29s. Cover metadata is on page 2 (parse first 3 pages). Logo detected by embedded-image digest. Review focus: sections.py fuzzy TOC match, extract.py code reordering/merge.

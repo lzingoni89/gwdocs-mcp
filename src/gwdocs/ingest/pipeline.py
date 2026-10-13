@@ -1,0 +1,121 @@
+"""End-to-end ingestion of one PDF into `<out_root>/<doc_id>/<version_id>/`."""
+import sys
+import time
+from collections import Counter, defaultdict
+from dataclasses import asdict
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+import pymupdf
+
+from gwdocs.ingest.extract import Block, extract_blocks, make_converter
+from gwdocs.ingest.images import select_images
+from gwdocs.ingest.metadata import build_toc, read_metadata
+from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normalize_title
+from gwdocs.ingest.writer import write_version
+
+# Full documents are converted in runs of this many pages to bound memory and report progress.
+RUN_PAGES = 20
+MAX_HEADING_DEPTH = 6
+
+
+def _log(message: str) -> None:
+    print(f"[gwdocs.ingest] {message}", file=sys.stderr, flush=True)
+
+
+def page_runs(pages: list[int], max_len: int = RUN_PAGES) -> list[tuple[int, int]]:
+    """Group sorted 1-based pages into contiguous (first, last) runs of at most max_len pages."""
+    runs: list[tuple[int, int]] = []
+    for page in pages:
+        if runs and page == runs[-1][1] + 1 and page - runs[-1][0] < max_len:
+            runs[-1] = (runs[-1][0], page)
+        else:
+            runs.append((page, page))
+    return runs
+
+
+def _tool_versions() -> dict:
+    versions = {}
+    for name in ("gwdocs", "docling", "docling-core", "pymupdf"):
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = None
+    return versions
+
+
+def _finalize(blocks: list[Block]) -> tuple[list[Block], dict[str, int]]:
+    """Drop decoration images, name kept ones, render headings and assign block ids."""
+    kept, dropped = select_images([b.image for b in blocks if b.kind == "image"])
+    kept_ids = {id(image) for image in kept}
+    blocks = [b for b in blocks if b.kind != "image" or id(b.image) in kept_ids]
+
+    per_page: Counter = Counter()
+    for block in blocks:
+        if block.kind == "image":
+            per_page[block.page] += 1
+            image = block.image
+            image.filename = f"p{block.page}_{per_page[block.page]}.png"
+            alt = (image.caption or f"Figure on page {block.page}").replace("[", "(").replace("]", ")")
+            block.text = f"![{alt}](images/{image.filename})"
+        elif block.kind == "heading":
+            depth = min(max(len(block.section_path), 1), MAX_HEADING_DEPTH)
+            block.text = "#" * depth + " " + block.text
+
+    numbers: dict[int, int] = defaultdict(int)
+    for block in blocks:
+        numbers[block.page] += 1
+        block.id = f"p{block.page}-{numbers[block.page]}"
+    return blocks, dropped
+
+
+def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None) -> Path:
+    """Convert a PDF into markdown, blocks, images and a manifest; return the version directory.
+
+    `pages` (1-based) restricts conversion, mainly for tests; by default every page is converted.
+    """
+    started = time.perf_counter()
+    pdf_path, out_root = Path(pdf_path), Path(out_root)
+    with pymupdf.open(pdf_path) as pdf:
+        meta = read_metadata(pdf, pdf_path)
+        toc = build_toc(pdf.get_toc())
+        selected = sorted(set(pages)) if pages else list(range(1, pdf.page_count + 1))
+        if selected[0] < 1 or selected[-1] > pdf.page_count:
+            raise ValueError(f"pages must be within 1..{pdf.page_count}")
+
+        converter = make_converter()
+        tracker = SectionTracker(toc)
+        running_header = normalize_title(meta.title)
+        blocks: list[Block] = []
+        for first, last in page_runs(selected):
+            run_started = time.perf_counter()
+            result = converter.convert(pdf_path, page_range=(first, last))
+            run_blocks = [
+                b
+                for b in extract_blocks(result.document, pdf)
+                if not (b.kind == "paragraph" and running_header and normalize_title(b.text) == running_header)
+            ]
+            assign_section_paths(run_blocks, tracker)
+            blocks.extend(run_blocks)
+            _log(f"{meta.doc_id}: pages {first}-{last} -> {len(run_blocks)} blocks in {time.perf_counter() - run_started:.1f}s")
+
+        blocks, dropped = _finalize(blocks)
+        images = [b.image for b in blocks if b.kind == "image"]
+        manifest = {
+            **meta.to_dict(),
+            "toc": [asdict(entry) for entry in toc],
+            "pages_converted": selected,
+            "counts": {
+                "blocks": len(blocks),
+                "by_kind": dict(Counter(b.kind for b in blocks)),
+                "images_kept": len(images),
+                "images_dropped": dropped,
+            },
+            "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ingest_seconds": round(time.perf_counter() - started, 2),
+            "tools": _tool_versions(),
+        }
+        version_dir = write_version(out_root / meta.doc_id / meta.version_id, blocks, images, manifest)
+    _log(f"{meta.doc_id}: wrote {version_dir} ({len(blocks)} blocks, {len(images)} images) in {manifest['ingest_seconds']}s")
+    return version_dir

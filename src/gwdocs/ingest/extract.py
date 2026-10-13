@@ -1,0 +1,204 @@
+"""Turn a Docling document into ordered blocks, repairing code and images with PyMuPDF."""
+import re
+from dataclasses import dataclass, field
+
+import pymupdf
+from docling.datamodel.base_models import InputFormat
+from docling.datamodel.pipeline_options import PdfPipelineOptions
+from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling_core.types.doc import (
+    CodeItem,
+    ContentLayer,
+    DocItemLabel,
+    GroupItem,
+    GroupLabel,
+    ListItem,
+    PictureItem,
+    TableItem,
+    TextItem,
+)
+from docling_core.types.doc.document import DoclingDocument
+
+from gwdocs.ingest.code import detect_language, is_monospace, page_spans, rebuild_code_text, to_spans
+from gwdocs.ingest.images import RenderedImage, render_picture
+
+NOTE_PREFIX = re.compile(r"^(IMPORTANT|NOTE|WARNING|CAUTION|TIP|Important|Note|Warning|Caution|Tip):")
+# Vertical gap (points) under which two code fragments are treated as one listing.
+CODE_MERGE_GAP = 12.0
+_SKIPPED_LABELS = {DocItemLabel.PAGE_HEADER, DocItemLabel.PAGE_FOOTER, DocItemLabel.DOCUMENT_INDEX}
+
+
+@dataclass
+class Block:
+    kind: str  # heading | paragraph | list_item | table | code | image | note
+    page: int
+    text: str
+    bbox: list[float]  # [x0, y0, x1, y1] in PDF points, top-left origin (PyMuPDF convention)
+    section_path: list[str] = field(default_factory=list)
+    id: str = ""
+    image: RenderedImage | None = field(default=None, repr=False)
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "page": self.page,
+            "section_path": self.section_path,
+            "text": self.text,
+            "bbox": [round(v, 2) for v in self.bbox],
+        }
+
+
+def make_converter() -> DocumentConverter:
+    options = PdfPipelineOptions(do_ocr=False, do_table_structure=True)
+    return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+
+
+def _rect(provs: list, pdf: pymupdf.Document) -> tuple[int, pymupdf.Rect]:
+    """Page and top-left rect of the first provenance, widened by later ones on the same page."""
+    page_no = provs[0].page_no
+    page = pdf[page_no - 1]
+    rect = pymupdf.Rect()
+    for prov in provs:
+        if prov.page_no == page_no:
+            # Docling reports BOTTOMLEFT boxes for PDFs; PyMuPDF wants top-left.
+            bbox = prov.bbox.to_top_left_origin(page_height=page.rect.height)
+            rect |= pymupdf.Rect(*bbox.as_tuple())
+    return page_no, rect
+
+
+def _walk(doc: DoclingDocument, node, list_depth: int = 0):
+    """Yield (item, list_depth) for body leaves in reading order; inline groups stay whole."""
+    for ref in node.children:
+        item = ref.resolve(doc)
+        if item.content_layer != ContentLayer.BODY:
+            continue
+        if isinstance(item, GroupItem):
+            if item.label == GroupLabel.INLINE:
+                yield item, list_depth
+            else:
+                is_list = item.label in (GroupLabel.LIST, GroupLabel.ORDERED_LIST)
+                yield from _walk(doc, item, list_depth + is_list)
+        else:
+            yield item, list_depth
+            if not isinstance(item, (PictureItem, TableItem)):
+                yield from _walk(doc, item, list_depth)
+
+
+def _inline_text(doc: DoclingDocument, group: GroupItem) -> tuple[str, list]:
+    parts, provs = [], []
+    for ref in group.children:
+        child = ref.resolve(doc)
+        if getattr(child, "text", ""):
+            parts.append(child.text.strip())
+        provs.extend(getattr(child, "prov", []) or [])
+    return " ".join(p for p in parts if p), provs
+
+
+def _fence(code: str) -> str:
+    return f"```{detect_language(code)}\n{code}\n```"
+
+
+def _code_text(page: pymupdf.Page, rect: pymupdf.Rect) -> str:
+    return rebuild_code_text(to_spans(page_spans(page, rect)))
+
+
+def _text_block(kind: str, text: str, list_depth: int, item) -> str:
+    if kind == "list_item":
+        marker = item.marker if isinstance(item, ListItem) and item.enumerated and item.marker else "-"
+        return "  " * max(0, list_depth - 1) + f"{marker} {text}"
+    if kind == "note":
+        return f"> {text}"
+    return text
+
+
+def _classify(item, text: str, pdf_page: pymupdf.Page, rect: pymupdf.Rect) -> str:
+    label = item.label
+    if label in (DocItemLabel.SECTION_HEADER, DocItemLabel.TITLE):
+        # Bold run-in labels such as "See also:" are tagged as headers but do not open sections.
+        return "paragraph" if text.endswith(":") else "heading"
+    if isinstance(item, CodeItem):
+        return "code"
+    if isinstance(item, ListItem):
+        return "list_item"
+    if NOTE_PREFIX.match(text):
+        return "note"
+    if is_monospace(page_spans(pdf_page, rect)):
+        return "code"
+    return "paragraph"
+
+
+def extract_blocks(doc: DoclingDocument, pdf: pymupdf.Document) -> list[Block]:
+    """Blocks of one converted Docling document, in reading order."""
+    caption_refs = {cap.cref for item in [*doc.tables, *doc.pictures] for cap in item.captions}
+    blocks: list[Block] = []
+    for item, list_depth in _walk(doc, doc.body):
+        if isinstance(item, GroupItem):
+            text, provs = _inline_text(doc, item)
+            if not text or not provs:
+                continue
+            page_no, rect = _rect(provs, pdf)
+            blocks.append(Block("paragraph", page_no, text, list(rect)))
+            continue
+        if not getattr(item, "prov", None) or item.label in _SKIPPED_LABELS or item.self_ref in caption_refs:
+            continue
+        page_no, rect = _rect(item.prov, pdf)
+        pdf_page = pdf[page_no - 1]
+        if isinstance(item, PictureItem):
+            image = render_picture(pdf_page, rect, item.caption_text(doc).strip())
+            blocks.append(Block("image", page_no, "", list(rect), image=image))
+        elif isinstance(item, TableItem):
+            table = item.export_to_markdown(doc=doc).strip()
+            caption = item.caption_text(doc).strip()
+            if table:
+                blocks.append(Block("table", page_no, f"**{caption}**\n\n{table}" if caption else table, list(rect)))
+        elif isinstance(item, TextItem):
+            text = " ".join(item.text.split())
+            if not text:
+                continue
+            kind = _classify(item, text, pdf_page, rect)
+            if kind == "code":
+                # Docling flattens code; fall back to its text only when PyMuPDF finds nothing.
+                body = _fence(_code_text(pdf_page, rect) or item.text)
+            elif kind == "paragraph" and item.label in (DocItemLabel.SECTION_HEADER, DocItemLabel.TITLE):
+                body = f"**{text}**"
+            else:
+                body = _text_block(kind, text, list_depth, item)
+            blocks.append(Block(kind, page_no, body, list(rect)))
+    return _merge_code(_reorder_code_in_lists(blocks), pdf)
+
+
+def _reorder_code_in_lists(blocks: list[Block]) -> list[Block]:
+    """Move code that Docling emitted after a list back under the list item it belongs to.
+
+    Docling yields a whole list group before code samples that sit between its items, so a
+    code block can follow list items that are physically below it on the same page.
+    """
+    out: list[Block] = []
+    for block in blocks:
+        pos = len(out)
+        if block.kind == "code":
+            while pos and out[pos - 1].kind == "list_item" and out[pos - 1].page == block.page and out[pos - 1].bbox[1] > block.bbox[1]:
+                pos -= 1
+        out.insert(pos, block)
+    return out
+
+
+def _merge_code(blocks: list[Block], pdf: pymupdf.Document) -> list[Block]:
+    """Join code fragments that Docling split (e.g. a listing's first line read as text)."""
+    out: list[Block] = []
+    for block in blocks:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and block.kind == prev.kind == "code"
+            and block.page == prev.page
+            and -2 <= block.bbox[1] - prev.bbox[3] <= CODE_MERGE_GAP
+        ):
+            rect = pymupdf.Rect(prev.bbox) | pymupdf.Rect(block.bbox)
+            code = _code_text(pdf[block.page - 1], rect)
+            if code:
+                prev.bbox, prev.text = list(rect), _fence(code)
+                continue
+        out.append(block)
+    return out
