@@ -432,3 +432,14 @@ def test_quality_report_on_synthetic_version(tmp_path):
     assert report["code_like_paragraphs"] == 1
     assert "header_leaks" not in report
 
+
+
+def test_import_time_survives_a_reingest_of_the_same_pdf():
+    from gwdocs.ingest.version import import_time
+
+    now = "2026-10-14T00:00:00+00:00"
+    assert import_time({}, "a" * 64, now) == now  # first import
+    previous = {"source_sha256": "a" * 64, "imported_at": "2026-10-01T00:00:00+00:00", "ingested_at": "2026-10-02T00:00:00+00:00"}
+    assert import_time(previous, "a" * 64, now) == "2026-10-01T00:00:00+00:00"  # re-ingest keeps it
+    assert import_time({**previous, "imported_at": None}, "a" * 64, now) == "2026-10-02T00:00:00+00:00"  # older manifests
+    assert import_time(previous, "b" * 64, now) == now  # a different PDF is a new import

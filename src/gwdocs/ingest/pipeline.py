@@ -17,7 +17,7 @@ from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normali
 from gwdocs.ingest.writer import write_version
 from gwdocs.registry import normalize_products
 
-from gwdocs.ingest.version import PIPELINE_VERSION
+from gwdocs.ingest.version import PIPELINE_VERSION, import_time
 
 # Full documents are converted in runs of this many pages to bound memory and report progress.
 RUN_PAGES = 20
@@ -120,6 +120,7 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None, products: lis
         previous = _previous_manifest(version_dir)
         # Re-ingesting the same PDF (e.g. from the kept source.pdf) keeps its original file name.
         same_pdf = previous.get("source_sha256") == meta.source_sha256
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         manifest = {
             **meta.to_dict(),
             "source_file": previous.get("source_file") if same_pdf and previous.get("source_file") else meta.source_file,
@@ -133,7 +134,8 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None, products: lis
                 "images_kept": len(images),
                 "images_dropped": dropped,
             },
-            "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "imported_at": import_time(previous, meta.source_sha256, now),
+            "ingested_at": now,
             "ingest_seconds": round(time.perf_counter() - started, 2),
             "tools": _tool_versions(),
         }

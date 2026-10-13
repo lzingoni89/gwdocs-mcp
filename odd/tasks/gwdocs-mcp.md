@@ -9,6 +9,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Source of truth: markdown + images + manifest per document version under the library dir; the database is a rebuildable index.
 - Index: SQLite + FTS5 (exact identifiers) + sqlite-vec (semantic, local embeddings), hybrid ranking (RRF + exact-identifier boost). Default model `BAAI/bge-base-en-v1.5` (CPU-friendly, docs and agent queries are English; `bge-m3` dropped as too heavy without GPU), override with `GWDOCS_EMBED_MODEL`; embeddings cached by content hash.
 - Versioning: file hash + product/release/revision; old versions are marked superseded but remain queryable.
+- Current version = last imported (manifest `imported_at`, kept on re-ingest of the same PDF; falls back to `ingested_at`), not the highest release: the Qusar library reports release "Latest", which numeric ordering would have ranked lowest. User decision 2026-10-13: searches always target the last import.
 - MCP tools: search_docs, get_section, get_page, list_documents, get_image. Ingestion is a CLI, not an MCP tool.
 
 ## Probe fixtures (IntegrationGatewayFramework.pdf, 2024.11)
@@ -39,6 +40,8 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Task 7: stdio MCP server (`mcp` SDK 2.3 `MCPServer`; FastMCP renamed) with search_docs, get_section (paged, fence-safe), get_page, list_documents, get_image, get_toc; no docling/torch at startup (~1.5s), embedder warm-up thread. `gwdocs-mcp.exe` installed. `pytest -m "not slow"` 162 passed.
 - Task 8: full index built with `gwdocs sync`: 1081 chunks in 410s. Registered `gwdocs` in ~/.gentle-shell/agent/mcp.json (backup mcp.json.bak-gwdocs; exposure direct, lazy, HF offline env); `pi mcp list` -> `gwdocs: connected, 6 tools (direct, global)`. Skill `skills/guidewire-docs/SKILL.md` copied to ~/.gentle-shell/agent/skills/guidewire-docs. README added.
 - Task 9: `spike/eval_search.py` over 18 real queries (identifiers, natural language, 75k-char App Events payload, one Spanish query; queries kept in gitignored library/eval_queries.json): hit@1 18/18, ~0.07s per warm query (first ~13s model load). `spike/e2e_mcp.py` over real stdio server: connect 1.7s, search, get_section (77k-char section in 5 slices, fences balanced), get_toc, get_page, get_image (png), traversal rejected. Found narrow hits lacked a way up: added `parent` to `get_section` / `parent_section_id` to the MCP tool (RED->GREEN). Fast suite 163 passed; slow suite 2 passed.
+
+- Change 2026-10-13 (current = last imported): RED 3 failing (rank, Latest-vs-2025.03, import_time) -> GREEN; fast suite with GWDOCS_SAMPLE_PDF set 165 passed. Library ingest of C:\gw\docs\Qusar (35 PDFs, 8088 pages) running in background with the previous code; run `gwdocs sync` after it ends to recompute statuses with the new rule.
 
 ## Follow-ups (not blocking)
 - Oversized code chunks (up to 75k chars) are embedded only by their start; search still found them via FTS in the eval. Revisit if semantic recall on long listings proves weak.

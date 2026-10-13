@@ -102,13 +102,14 @@ def list_documents(conn: sqlite3.Connection) -> list[dict]:
     """Every indexed version, grouped by document and newest first."""
     rows = conn.execute(
         "SELECT d.version_key, d.doc_id, d.version_id, d.document_name, d.release, d.revision, d.products, d.status,"
-        " d.source_sha256, d.path, d.ingested_at, json_extract(d.manifest, '$.page_count') AS page_count,"
+        " d.source_sha256, d.path, d.ingested_at, COALESCE(json_extract(d.manifest, '$.imported_at'), d.ingested_at)"
+        " AS imported_at, json_extract(d.manifest, '$.page_count') AS page_count,"
         " json_extract(d.manifest, '$.pipeline_version') AS pipeline_version,"
         " (SELECT count(*) FROM chunks c WHERE c.version_key = d.version_key) AS chunks"
         " FROM documents d ORDER BY d.doc_id"
     ).fetchall()
     docs = [{**dict(row), "products": json.loads(row["products"])} for row in rows]
-    docs.sort(key=lambda d: version_rank(d["release"], d["revision"], d["ingested_at"], d["version_key"]), reverse=True)
+    docs.sort(key=lambda d: version_rank(d["imported_at"], d["version_key"]), reverse=True)
     docs.sort(key=lambda d: d["doc_id"])
     return docs
 

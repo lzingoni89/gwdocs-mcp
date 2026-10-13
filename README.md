@@ -18,8 +18,8 @@ PDF ──ingest──▶ library/<doc_id>/<version_id>/     ──sync──▶
 - **Index** (`gwdocs.index`): section-aware chunks, BM25 + local embeddings (`BAAI/bge-base-en-v1.5`,
   override with `GWDOCS_EMBED_MODEL`) fused with RRF and an exact-identifier boost. Embeddings are cached
   by content, so re-ingesting a new revision only embeds what changed.
-- **Versions** (`gwdocs.registry`): one `current` version per document (highest release, then revision);
-  older versions stay queryable as `superseded`.
+- **Versions** (`gwdocs.registry`): one `current` version per document: the last imported one, whatever its
+  release (re-ingesting the same PDF keeps its place); older versions stay queryable as `superseded`.
 
 The library and index are gitignored: they contain licensed content and can be rebuilt from the PDFs.
 

@@ -69,33 +69,40 @@ def test_release_key_is_numeric_and_non_numeric_sorts_lowest():
     assert release_key("Innsbruck") < release_key("1") and release_key(None) < release_key("1")
 
 
-def test_version_rank_breaks_ties_by_revision_then_ingested_at():
-    older = version_rank("2024.11", "2026-01-01", "2026-10-13T00:00:00+00:00")
-    newer_revision = version_rank("2024.11", "2026-09-25", "2026-01-01T00:00:00+00:00")
-    later_ingest = version_rank("2024.11", "2026-01-01", "2026-10-14T00:00:00+00:00")
-    assert older < newer_revision and older < later_ingest
-    assert version_rank("2025.03", None, None) > newer_revision
-    assert version_rank("2024.11", None, None) < older  # a dated revision beats a missing one
+def test_version_rank_orders_by_import_time_only():
+    first = version_rank("2026-10-13T00:00:00+00:00", "doc/2025.03_2026-01-01")
+    later = version_rank("2026-10-14T00:00:00+00:00", "doc/Latest_2024-01-01")
+    assert first < later  # release and revision play no part
+    assert version_rank(None, "doc/a") < first  # an unknown import time sorts lowest
+    assert version_rank("2026-10-13T00:00:00+00:00", "doc/a") < version_rank("2026-10-13T00:00:00+00:00", "doc/b")
 
 
 # --- current vs superseded -----------------------------------------------------------------------
 
-def test_older_version_ingested_after_newer_stays_superseded(conn, root):
+def test_last_imported_version_is_current_whatever_its_release(conn, root):
     embedder = FakeEmbedder()
-    new = make_version(root, "2025.03")
-    old = make_version(root, "2024.11", "2026-09-25")
-    assert register_version(conn, new, embedder)["status"] == "indexed"
-    assert register_version(conn, old, embedder)["status"] == "indexed"
-    assert statuses(conn) == {f"{DOC}/2025.03_2026-01-01": "current", f"{DOC}/2024.11_2026-09-25": "superseded"}
+    numbered = make_version(root, "2025.03", imported_at="2026-10-13T00:00:00+00:00")
+    latest = make_version(root, "Latest", "2024-06-04", imported_at="2026-10-14T00:00:00+00:00")
+    assert register_version(conn, numbered, embedder)["status"] == "indexed"
+    assert register_version(conn, latest, embedder)["status"] == "indexed"
+    assert statuses(conn) == {f"{DOC}/2025.03_2026-01-01": "superseded", f"{DOC}/Latest_2024-06-04": "current"}
     hits = search(conn, "billing plans", embedder)
-    assert hits and {h.release for h in hits} == {"2025.03"}
-    assert {h.release for h in search(conn, "billing plans", embedder, include_superseded=True)} == {"2025.03", "2024.11"}
+    assert hits and {h.release for h in hits} == {"Latest"}
+    assert {h.release for h in search(conn, "billing plans", embedder, include_superseded=True)} == {"2025.03", "Latest"}
+    assert [d["release"] for d in list_documents(conn)] == ["Latest", "2025.03"]  # newest import first
+
+
+def test_import_time_falls_back_to_ingested_at(conn, root):
+    embedder = FakeEmbedder()
+    register_version(conn, make_version(root, "2025.03", ingested_at="2026-10-14T00:00:00+00:00"), embedder)
+    register_version(conn, make_version(root, "2024.11", ingested_at="2026-10-13T00:00:00+00:00"), embedder)
+    assert statuses(conn)[f"{DOC}/2025.03_2026-01-01"] == "current"
 
 
 def test_removing_the_current_version_promotes_the_next(conn, root):
     embedder = FakeEmbedder()
-    for release in ("2023.10", "2025.03", "2024.11"):
-        register_version(conn, make_version(root, release), embedder)
+    for day, release in enumerate(("2023.10", "2024.11", "2025.03"), start=10):
+        register_version(conn, make_version(root, release, imported_at=f"2026-10-{day}T00:00:00+00:00"), embedder)
     assert statuses(conn)[f"{DOC}/2025.03_2026-01-01"] == "current"
     result = remove_document_version(conn, root, f"{DOC}/2025.03_2026-01-01")
     assert result["removed_from_index"] and not result["deleted_files"]
