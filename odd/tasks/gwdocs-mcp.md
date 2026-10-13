@@ -23,7 +23,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - [x] 3. Full-document ingestion run of the sample PDF, measure time, inspect quality
 - [x] 4. Chunking + SQLite index (FTS5 + sqlite-vec + bge-m3) with hybrid search
 - [x] 5. Versioning registry (hash, release/revision, supersede, reindex)
-- [ ] 6. CLI: ingest, reindex, list, search
+- [x] 6. CLI: ingest, reindex, list, search
 - [ ] 7. MCP server: search_docs, get_section, get_page, list_documents, get_image
 - [ ] 8. Skill + MCP registration in Pi
 - [ ] 9. End-to-end validation with real questions
@@ -34,6 +34,7 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Task 4: `pytest -m "not slow"` 71 passed / 7 skipped; full suite with sample PDF 80 passed (incl. 2 slow real-model tests). Embedding ~1 chunk/s on shared CPU. Review focus: search.py identifier tier, chunking.py table split, retrieve.py traversal guard. Commit c4cc334.
 - Task 3: first full run 348 pages in 1042s (shared CPU): 5373 blocks, 61 images, 90 tables, 225/229 TOC entries, 0 U+FFFD. Defects found: 75 code listings split by page breaks, lone `}` fragments, 4 unmatched TOC titles. Fixed (TOC misses 4 -> 1, 'Property source precedence' left unmatched on purpose); quality report moved to `gwdocs.ingest.quality`; chunk page ranges honor `page_end`. `pytest -m "not slow"` 94 passed. Commit 96c31c5. Full re-run with fixes NEVER STARTED (background launch failed silently; no log) — PENDING: re-run full ingest with the current pipeline (now also stores source.pdf + pipeline_version) and check `quality_report` (expect page_continuations ~0, 1 missing TOC title).
 - Task 5: `pytest -m "not slow"` 122 passed. source.pdf kept per version, PIPELINE_VERSION="1", products tags, computed current/superseded status by (release, revision, ingested_at), dedup (unchanged/duplicate), sync_library, remove_document_version, stale_versions. Review focus: registry.index_decision, sync_library removal order, writer swap rollback.
+- Task 6: `gwdocs` CLI (ingest/sync/list/search/section/page/check/products/remove/stale/reingest-stale/reindex) in src/gwdocs/cli.py; `PIPELINE_VERSION` moved to light `gwdocs.ingest.version` and `gwdocs.ingest.ingest_pdf` resolved lazily so light commands never import Docling/torch (`--help` 0.76s). `pytest -m "not slow"` 140 passed.
 
 ## Resume here (paused 2026-10-13 at user request)
 1. Re-run full ingest of the sample PDF (pending from task 3) — launch it as a standalone background command, then verify the log exists.

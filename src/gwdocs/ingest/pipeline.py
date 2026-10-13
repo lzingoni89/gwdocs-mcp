@@ -17,9 +17,8 @@ from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normali
 from gwdocs.ingest.writer import write_version
 from gwdocs.registry import normalize_products
 
-# Bump whenever a change to the ingestion code alters its output, so `registry.stale_versions` can
-# list the versions to re-ingest from their `source.pdf`.
-PIPELINE_VERSION = "1"
+from gwdocs.ingest.version import PIPELINE_VERSION
+
 # Full documents are converted in runs of this many pages to bound memory and report progress.
 RUN_PAGES = 20
 MAX_HEADING_DEPTH = 6

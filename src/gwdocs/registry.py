@@ -177,7 +177,7 @@ def stale_versions(library_dir, pipeline_version: str | None = None) -> list[dic
     """
     if pipeline_version is None:
         # Imported lazily: the ingestion pipeline pulls in Docling, which is slow to load.
-        from gwdocs.ingest.pipeline import PIPELINE_VERSION as pipeline_version
+        from gwdocs.ingest.version import PIPELINE_VERSION as pipeline_version
     root = Path(library_dir).resolve()
     stale = []
     for version_dir in scan_library(root):

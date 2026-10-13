@@ -1,0 +1,484 @@
+"""`gwdocs` command line: ingest PDFs, keep the index in sync with the library, search and read it back.
+
+Startup stays fast: Docling (via `gwdocs.ingest`) and sentence-transformers/torch are only loaded by the
+commands that convert PDFs or embed text.
+"""
+import argparse
+import hashlib
+import json
+import logging
+import os
+import sys
+import time
+from contextlib import closing
+from dataclasses import asdict
+from pathlib import Path
+
+from gwdocs.config import library_dir
+from gwdocs.index import (
+    SearchIndexError,
+    get_page,
+    get_section,
+    list_documents,
+    open_index,
+    rebuild_vectors,
+    search,
+    update_metadata,
+)
+from gwdocs.index.retrieve import safe_join
+from gwdocs.registry import (
+    normalize_products,
+    read_manifest,
+    register_version,
+    remove_document_version,
+    scan_library,
+    set_products,
+    stale_versions,
+    sync_library,
+)
+
+SNIPPET_CHARS = 300
+
+
+def make_embedder():
+    """The embedder used by every command that embeds text; tests replace it with a fake."""
+    from gwdocs.index.embed import SentenceTransformerEmbedder
+
+    return SentenceTransformerEmbedder()
+
+
+def ingest_pdf(pdf_path, out_root, pages=None, products=None) -> Path:
+    """`gwdocs.ingest.pipeline.ingest_pdf`, imported on first use because it loads Docling."""
+    from gwdocs.ingest.pipeline import ingest_pdf as run
+
+    return run(pdf_path, out_root, pages=pages, products=products)
+
+
+def pipeline_version() -> str:
+    from gwdocs.ingest.version import PIPELINE_VERSION
+
+    return PIPELINE_VERSION
+
+
+def quality_report(version_dir) -> dict:
+    from gwdocs.ingest.quality import quality_report as report
+
+    return report(version_dir)
+
+
+class CommandError(Exception):
+    """A user-facing failure: printed as `error: ...` with exit status 1."""
+
+
+# --- helpers -------------------------------------------------------------------------------------
+
+def _library(args) -> Path:
+    return Path(args.library).resolve() if args.library else library_dir()
+
+
+def _index_file(library: Path) -> Path:
+    override = os.environ.get("GWDOCS_INDEX")
+    return Path(override).resolve() if override else library / "index.sqlite"
+
+
+def _connect(args):
+    # sqlite3.Connection's own context manager only commits; this one closes.
+    return closing(open_index(_index_file(_library(args))))
+
+
+def _print_json(data) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+
+
+def _table(rows: list[list[str]], header: list[str]) -> None:
+    widths = [max(len(str(row[i])) for row in [header, *rows]) for i in range(len(header))]
+    for row in [header, *rows]:
+        print("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
+
+
+def _version_dir(library: Path, version_key: str) -> Path:
+    """`<library>/<doc_id>/<version_id>` for a version key, refusing paths outside the library."""
+    target = safe_join(library, version_key)
+    if len(target.relative_to(library).parts) != 2 or not (target / "manifest.json").is_file():
+        raise CommandError(f"no document version {version_key!r} in {library}")
+    return target
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _pdf_paths(paths: list[str], recursive: bool) -> tuple[list[Path], list[str]]:
+    """PDF files named directly or found in folders (`*.pdf`), in order without repeats, plus errors."""
+    found: dict[Path, None] = {}
+    errors = []
+    for name in paths:
+        path = Path(name)
+        if path.is_dir():
+            pdfs = sorted(p for p in (path.rglob("*.pdf") if recursive else path.glob("*.pdf")) if p.is_file())
+            if not pdfs:
+                errors.append(f"{path}: no PDF files")
+            found.update(dict.fromkeys(p.resolve() for p in pdfs))
+        elif path.is_file():
+            found[path.resolve()] = None
+        else:
+            errors.append(f"{path}: not found")
+    return list(found), errors
+
+
+def _ingested_version(library: Path, sha256: str, pages: list[int] | None, current_pipeline: str) -> Path | None:
+    """A library version built from this exact PDF, pipeline version and page selection."""
+    for version_dir in scan_library(library):
+        try:
+            manifest = read_manifest(version_dir)
+        except (OSError, ValueError):
+            continue
+        if manifest.get("source_sha256") != sha256 or manifest.get("pipeline_version") != current_pipeline:
+            continue
+        wanted = pages if pages else list(range(1, int(manifest.get("page_count") or 0) + 1))
+        if manifest.get("pages_converted") == wanted:
+            return version_dir
+    return None
+
+
+def _counts(version_dir: Path) -> tuple[int, int]:
+    counts = read_manifest(version_dir).get("counts", {})
+    return counts.get("blocks", 0), counts.get("images_kept", 0)
+
+
+def _pages(text: str) -> list[int]:
+    try:
+        pages = sorted({int(part) for part in text.split(",") if part.strip()})
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected comma-separated page numbers, got {text!r}") from None
+    if not pages or pages[0] < 1:
+        raise argparse.ArgumentTypeError("pages are 1-based numbers")
+    return pages
+
+
+def _flatten(prefix: str, value) -> list[tuple[str, str]]:
+    if isinstance(value, dict):
+        return [line for key, item in value.items() for line in _flatten(f"{prefix}.{key}" if prefix else key, item)]
+    if isinstance(value, list):
+        shown = ", ".join(map(str, value[:20])) + (f", ... ({len(value)} total)" if len(value) > 20 else "")
+        return [(prefix, f"[{shown}]")]
+    return [(prefix, str(value))]
+
+
+# --- commands ------------------------------------------------------------------------------------
+
+def cmd_ingest(args) -> int:
+    library = _library(args)
+    pdfs, failures = _pdf_paths(args.paths, args.recursive)
+    for error in failures:
+        print(f"error: {error}", file=sys.stderr)
+    current_pipeline = pipeline_version()
+    products = normalize_products(args.product) if args.product else None
+    conn = embedder = None
+    try:
+        for pdf in pdfs:
+            started = time.perf_counter()
+            try:
+                version_dir = None if args.force else _ingested_version(library, _sha256(pdf), args.pages, current_pipeline)
+                if version_dir is not None:
+                    status = "unchanged"
+                    if products is not None:
+                        set_products(version_dir, products)
+                else:
+                    status = "ingested"
+                    version_dir = Path(ingest_pdf(pdf, library, pages=args.pages, products=products))
+                if not args.no_index:
+                    if conn is None:
+                        conn, embedder = open_index(_index_file(library)), make_embedder()
+                    result = register_version(conn, version_dir, embedder, force=args.force)
+                    status = result["status"]
+                    if status == "duplicate":
+                        status += f" of {result['duplicate_of']}"
+                manifest = read_manifest(version_dir)
+                blocks, images = _counts(version_dir)
+                print(
+                    f"{manifest['doc_id']}/{manifest['version_id']}  {status}  blocks={blocks} images={images}"
+                    f"  {time.perf_counter() - started:.1f}s  ({pdf.name})",
+                    flush=True,
+                )
+            except Exception as exc:  # one broken PDF must not stop the batch
+                logging.getLogger(__name__).debug("ingest failed", exc_info=True)
+                print(f"error: {pdf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                failures.append(str(pdf))
+    finally:
+        if conn is not None:
+            conn.close()
+    if failures:
+        print(f"{len(failures)} failed", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def _print_report(report: dict, as_json: bool) -> int:
+    if as_json:
+        _print_json(report)
+    else:
+        for status in ("indexed", "reindexed", "unchanged", "removed"):
+            for key in report[status]:
+                print(f"{status}  {key}")
+        for item in report["duplicate"]:
+            print(f"duplicate  {item['version_key']}  (same PDF as {item['duplicate_of']})")
+        for item in report["errors"]:
+            print(f"error  {item['path']}  {item['error']}")
+        print(", ".join(f"{len(items)} {status}" for status, items in report.items()))
+    return 1 if report["errors"] else 0
+
+
+def cmd_sync(args) -> int:
+    with _connect(args) as conn:
+        return _print_report(sync_library(conn, _library(args), make_embedder(), force=args.force), args.json)
+
+
+def cmd_reindex(args) -> int:
+    with _connect(args) as conn:
+        if args.rebuild_vectors:
+            print(f"rebuilt vectors for {rebuild_vectors(conn, make_embedder())} chunks")
+            return 0
+        return _print_report(sync_library(conn, _library(args), make_embedder(), force=True), args.json)
+
+
+def cmd_list(args) -> int:
+    with _connect(args) as conn:
+        docs = list_documents(conn)
+    if args.json:
+        _print_json(docs)
+        return 0
+    if not docs:
+        print("no documents indexed")
+        return 0
+    rows = [
+        [d["version_key"], d["status"], d["release"] or "-", d["revision"] or "-", ", ".join(d["products"]) or "-",
+         d["pipeline_version"] or "-", d["chunks"]]
+        for d in docs
+    ]
+    _table(rows, ["VERSION", "STATUS", "RELEASE", "REVISION", "PRODUCTS", "PIPELINE", "CHUNKS"])
+    return 0
+
+
+def cmd_search(args) -> int:
+    product = normalize_products([args.product])[0] if args.product else None
+    with _connect(args) as conn:
+        hits = search(
+            conn, args.query, make_embedder(), doc_id=args.doc, release=args.release, product=product,
+            include_superseded=args.all_versions, limit=args.limit,
+        )
+    if args.json:
+        _print_json([asdict(hit) for hit in hits])
+        return 0
+    if not hits:
+        print("no results")
+    for rank, hit in enumerate(hits, start=1):
+        pages = f"p{hit.page_start}" if hit.page_start == hit.page_end else f"pp{hit.page_start}-{hit.page_end}"
+        snippet = " ".join(hit.text.split())
+        if len(snippet) > SNIPPET_CHARS:
+            snippet = snippet[:SNIPPET_CHARS].rstrip() + "..."
+        print(f"{rank}. [{hit.score:.4f}] {hit.document_name} {hit.release or ''} ({hit.version_key})".rstrip())
+        print(f"   {' > '.join(hit.section_path)}  {pages}  section_id={hit.section_id}")
+        print(f"   {snippet}\n")
+    return 0
+
+
+def cmd_section(args) -> int:
+    with _connect(args) as conn:
+        section = get_section(conn, args.section_id, include_subsections=not args.no_subsections)
+    print(section["markdown"])
+    return 0
+
+
+def cmd_page(args) -> int:
+    with _connect(args) as conn:
+        page = get_page(conn, args.version_key, args.page)
+    print(page["markdown"])
+    return 0
+
+
+def cmd_check(args) -> int:
+    target = Path(args.target)
+    version_dir = target if (target / "manifest.json").is_file() else _version_dir(_library(args), args.target)
+    report = quality_report(version_dir)
+    if args.json:
+        _print_json(report)
+    else:
+        for key, value in _flatten("", report):
+            print(f"{key}: {value}")
+    return 0
+
+
+def cmd_products(args) -> int:
+    version_dir = _version_dir(_library(args), args.version_key)
+    products = set_products(version_dir, args.set)
+    with _connect(args) as conn:
+        indexed = update_metadata(conn, version_dir, read_manifest(version_dir))
+    print(f"{args.version_key}: products = {', '.join(products) or '(none)'}")
+    if not indexed:
+        print("not indexed yet; run `gwdocs sync` to index it")
+    return 0
+
+
+def cmd_remove(args) -> int:
+    if args.delete_files and not args.yes:
+        print(f"refusing to delete the files of {args.version_key} without --yes", file=sys.stderr)
+        return 1
+    with _connect(args) as conn:
+        result = remove_document_version(conn, _library(args), args.version_key, delete_files=args.delete_files)
+    print(
+        f"{result['version_key']}: {'removed from index' if result['removed_from_index'] else 'was not indexed'}"
+        f"{', files deleted' if result['deleted_files'] else ''}"
+    )
+    return 0
+
+
+def cmd_stale(args) -> int:
+    current = pipeline_version()
+    stale = stale_versions(_library(args), current)
+    if not stale:
+        print(f"no stale versions (pipeline version {current})")
+    for item in stale:
+        source = "source.pdf" if item["source_pdf"] else "needs the original PDF"
+        print(f"{item['version_key']}  pipeline={item['pipeline_version'] or '-'}  {source}")
+    return 0
+
+
+def cmd_reingest_stale(args) -> int:
+    library = _library(args)
+    stale = stale_versions(library, pipeline_version())
+    if not stale:
+        print("no stale versions")
+        return 0
+    if not args.yes:
+        for item in stale:
+            source = "would re-ingest from source.pdf" if item["source_pdf"] else "needs the original PDF"
+            print(f"{item['version_key']}  {source}")
+        print("dry run; pass --yes to re-ingest")
+        return 0
+    failures = 0
+    conn = embedder = None
+    try:
+        for item in stale:
+            if item["source_pdf"] is None:
+                print(f"{item['version_key']}  skipped: needs the original PDF (gwdocs ingest <pdf>)")
+                continue
+            started = time.perf_counter()
+            try:
+                # Keep a partial version partial: re-convert the same pages.
+                pages = read_manifest(item["version_dir"]).get("pages_converted")
+                version_dir = Path(ingest_pdf(item["source_pdf"], library, pages=pages))
+                if conn is None:
+                    conn, embedder = open_index(_index_file(library)), make_embedder()
+                status = register_version(conn, version_dir, embedder)["status"]
+                print(f"{item['version_key']}  {status}  {time.perf_counter() - started:.1f}s", flush=True)
+            except Exception as exc:  # keep going with the other versions
+                print(f"error: {item['version_key']}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                failures += 1
+    finally:
+        if conn is not None:
+            conn.close()
+    return 1 if failures else 0
+
+
+# --- parser --------------------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    # Global options are accepted before or after the command; SUPPRESS keeps the subcommand copy from
+    # overwriting a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--library", metavar="DIR", default=argparse.SUPPRESS, help="library directory (overrides GWDOCS_HOME)")
+    common.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help="verbose logging to stderr")
+
+    parser = argparse.ArgumentParser(prog="gwdocs", description="Local Guidewire documentation knowledge base.")
+    parser.add_argument("--library", metavar="DIR", default=None, help="library directory (overrides GWDOCS_HOME)")
+    parser.add_argument("-v", "--verbose", action="store_true", default=False, help="verbose logging to stderr")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def command(name, func, help_text):
+        p = sub.add_parser(name, parents=[common], help=help_text, description=help_text)
+        p.set_defaults(func=func)
+        return p
+
+    p = command("ingest", cmd_ingest, "Convert PDFs into the library and index them.")
+    p.add_argument("paths", nargs="+", metavar="PATH", help="PDF files or folders of PDFs")
+    p.add_argument("--product", action="append", metavar="P", help="tag the versions with a product (repeatable)")
+    p.add_argument("--force", action="store_true", help="convert and index again even if unchanged")
+    p.add_argument("--no-index", action="store_true", help="only convert; do not update the index")
+    p.add_argument("--recursive", action="store_true", help="also look for PDFs in subfolders")
+    p.add_argument("--pages", type=_pages, metavar="N,N", help="debugging: convert only these 1-based pages, e.g. 55,37")
+
+    p = command("sync", cmd_sync, "Make the index match the library (index new/changed, drop removed).")
+    p.add_argument("--force", action="store_true", help="re-index every version")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+
+    p = command("reindex", cmd_reindex, "Re-index every library version, or rebuild vectors only.")
+    p.add_argument("--rebuild-vectors", action="store_true", help="recompute all vectors (after an embedding model change)")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+
+    p = command("list", cmd_list, "List indexed document versions.")
+    p.add_argument("--json", action="store_true", help="print JSON")
+
+    p = command("search", cmd_search, "Hybrid search over the indexed documentation.")
+    p.add_argument("query", help="search text")
+    p.add_argument("--doc", metavar="ID", help="only this doc_id")
+    p.add_argument("--release", metavar="R", help="only this release, e.g. 2024.11")
+    p.add_argument("--product", metavar="P", help="only versions tagged with this product")
+    p.add_argument("--all-versions", action="store_true", help="include superseded versions")
+    p.add_argument("--limit", type=int, default=8, metavar="N", help="number of results (default 8)")
+    p.add_argument("--json", action="store_true", help="print JSON with full chunk texts")
+
+    p = command("section", cmd_section, "Print a section as markdown.")
+    p.add_argument("section_id")
+    p.add_argument("--no-subsections", action="store_true", help="omit nested subsections")
+
+    p = command("page", cmd_page, "Print one page of a document version as markdown.")
+    p.add_argument("version_key", metavar="VERSION_KEY", help="<doc_id>/<version_id>")
+    p.add_argument("page", type=int)
+
+    p = command("check", cmd_check, "Print the extraction quality report of a version.")
+    p.add_argument("target", metavar="VERSION_KEY_OR_DIR", help="<doc_id>/<version_id> or a version directory")
+    p.add_argument("--json", action="store_true", help="print JSON")
+
+    p = command("products", cmd_products, "Set the product tags of a version.")
+    p.add_argument("version_key", metavar="VERSION_KEY", help="<doc_id>/<version_id>")
+    p.add_argument("--set", nargs="+", required=True, metavar="P", help="products, e.g. PolicyCenter IntegrationGateway")
+
+    p = command("remove", cmd_remove, "Remove a version from the index, optionally deleting its files.")
+    p.add_argument("version_key", metavar="VERSION_KEY", help="<doc_id>/<version_id>")
+    p.add_argument("--delete-files", action="store_true", help="also delete the version directory")
+    p.add_argument("--yes", action="store_true", help="confirm deleting files")
+
+    command("stale", cmd_stale, "List versions ingested by an older pipeline version.")
+
+    p = command("reingest-stale", cmd_reingest_stale, "Re-ingest stale versions from their source.pdf.")
+    p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
+    return parser
+
+
+def _utf8_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    _utf8_console()
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, stream=sys.stderr,
+                        format="%(levelname)s %(name)s: %(message)s")
+    try:
+        return args.func(args)
+    except (CommandError, KeyError, ValueError, OSError, SearchIndexError) as exc:
+        message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"error: {message}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
