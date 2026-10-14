@@ -62,4 +62,4 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 ## Follow-ups (not blocking)
 - Remaining weak long-chunk cases after task 14: JSON graph schema (5.6k tokens, miss), ACORD response field (semantic #1 but no lexical hit, RRF puts it #24), 'compare versions of a policy' tail (#13). A hit found by only one leg is penalized by RRF; consider weighting a semantic #1 more if this shows up in real use.
 - Drop library/index-v1.sqlite (rollback copy, 330 MB) once v2 is trusted.
-- First search after server start waits for model load (~13s on CPU).
+- Cold start (decided 2026-10-14: no change): ~11 s = imports (torch 2.2 s, transformers 7.0 s, sentence_transformers 1.1 s; model load 0.6 s, encode 0.04 s), CPU-bound, same with warm disk cache. Pi connects MCP servers at session start and the server warms the model in a background thread, so it only shows in the first ~11 s after opening Pi, after a server restart, and on every CLI `gwdocs search`. Option kept on file: ONNX Runtime query embedder (est. 1-2 s start, less RAM; needs vector-parity test).
