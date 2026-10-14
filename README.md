@@ -36,7 +36,7 @@ py -m uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 ```bash
 .venv/Scripts/gwdocs.exe ingest "<pdf-or-folder>" --product PolicyCenter   # add/update documents (indexes too)
 .venv/Scripts/gwdocs.exe list
-.venv/Scripts/gwdocs.exe search "allowOverwrite" --release 2024.11
+.venv/Scripts/gwdocs.exe search "allowOverwrite" --product IntegrationGateway
 .venv/Scripts/gwdocs.exe check <doc_id>/<version_id>                     # extraction quality report
 .venv/Scripts/gwdocs.exe --help                                          # sync, products, remove, stale, ...
 ```

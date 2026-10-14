@@ -56,9 +56,10 @@ gwdocs searches licensed Guidewire product documentation indexed locally from th
 (InsuranceSuite: PolicyCenter, BillingCenter, ClaimCenter; Integration Gateway; App Events; and other \
 ingested guides). Workflow: call search_docs first, then read the full section with get_section (or \
 get_page / get_toc) before answering; do not answer from snippets alone. Cite the document name, release \
-and page(s) of what you use. Prefer the release the user's project targets: pass it as `release` \
-(list_documents shows the available releases). Superseded versions are only searched with \
-include_superseded=true.\
+and page(s) of what you use. Narrow with `product` (or `doc_id`), not `release`: most documents declare \
+'Latest' or a different release string, or none, so a `release` filter silently hides most of the \
+library. Searches already target the current (last imported) version of each document; use `release` \
+only together with `doc_id` and include_superseded=true to compare versions of one document.\
 """
 
 MISSING_INDEX = (
@@ -334,8 +335,10 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
                                                 "e.g. `allowOverwrite`, `GatewayRouteBuilder`) or a natural-language question.")],
         product: Annotated[str | None, Field(description="Only documents tagged with this product, e.g. 'PolicyCenter', "
                                                          "'IntegrationGateway', 'AppEvents'.")] = None,
-        release: Annotated[str | None, Field(description="Only this release, e.g. '2024.11'; use the release the "
-                                                         "user's project targets.")] = None,
+        release: Annotated[str | None, Field(description="Exact release string as listed by list_documents. Usually "
+                                                         "omit it: most documents report 'Latest' or none, so it hides "
+                                                         "them. Use only with doc_id + include_superseded to compare "
+                                                         "versions of one document.")] = None,
         doc_id: Annotated[str | None, Field(description="Only this document (doc_id from list_documents).")] = None,
         include_superseded: Annotated[bool, Field(description="Also search older, superseded document versions.")] = False,
         limit: Annotated[int, Field(description=f"Number of hits (1-{MAX_LIMIT}).")] = DEFAULT_LIMIT,

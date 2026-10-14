@@ -18,8 +18,8 @@ memory: Guidewire APIs, properties and conventions change between releases.
 
 | Tool | Use |
 |------|-----|
-| `list_documents` | First call in a session: which documents, releases (`2024.11`, ...) and products are available. |
-| `search_docs` | Hybrid search. Query in English with exact identifiers (`allowOverwrite`, `ig.rest.global.spec_copy`, `RouteBuilder`, entity names) or a natural-language question. Filter with `product`, `release` or `doc_id`. |
+| `list_documents` | First call in a session: which documents, products and versions are available. |
+| `search_docs` | Hybrid search. Query in English with exact identifiers (`allowOverwrite`, `ig.rest.global.spec_copy`, `RouteBuilder`, entity names) or a natural-language question. Narrow with `product` or `doc_id`; avoid `release` (see Workflow step 1). |
 | `get_section` | Read the whole section behind a hit (`section_id`). Page through long sections with `offset`/`next_offset`; widen a narrow hit with `parent_section_id`. |
 | `get_toc` | Browse a document's structure when the right search terms are unknown. |
 | `get_page` | Read one PDF page, for exact citation or when a hit spans pages. |
@@ -27,7 +27,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 
 ## Workflow
 
-1. **Know the target release.** Ask or infer it from the project (build files, `gradle.properties`, product version). Pass `release` to `search_docs` when the library holds more than one; superseded versions are hidden unless `include_superseded` is true.
+1. **Narrow by product, not by release.** Searches already use the current (last imported) version of each document. Most documents report `Latest`, another release string, or none, so passing `release` silently hides most of the library: leave it out. Filter with `product` (`PolicyCenter`, `InsuranceSuite`, `IntegrationGateway`, `AppEvents`, ...) or `doc_id`. Use `release` only with `doc_id` and `include_superseded: true` to compare versions of one document. Still note the project's target version (build files, `gradle.properties`) and flag when the docs' release differs from it.
 2. **Search before writing.** Run 1–3 focused `search_docs` queries (identifier query + intent query). Snippets are truncated: never act on a snippet alone.
 3. **Read the section.** Call `get_section` on the best hits (set `include_subsections` for overview chapters). Read code samples and property tables in full; they carry the exact names, defaults and constraints.
 4. **Look at diagrams when architecture matters** (`get_image`).
@@ -47,9 +47,10 @@ memory: Guidewire APIs, properties and conventions change between releases.
 cd /c/gw/gwdocs-mcp
 .venv/Scripts/gwdocs.exe ingest "<file-or-folder>" --product PolicyCenter   # add or update documents
 .venv/Scripts/gwdocs.exe list                                            # what is indexed (current/superseded)
-.venv/Scripts/gwdocs.exe search "query" --release 2024.11                # quick check from the shell
+.venv/Scripts/gwdocs.exe search "query" --product PolicyCenter           # quick check from the shell
 .venv/Scripts/gwdocs.exe check <doc_id>/<version_id>                     # extraction quality report
 .venv/Scripts/gwdocs.exe stale && .venv/Scripts/gwdocs.exe reingest-stale --yes  # after pipeline upgrades
 ```
 
-A newer release or revision of the same document becomes `current` automatically; older ones stay queryable.
+The last imported version of a document becomes `current` automatically; older ones stay queryable. Product tags
+live per document in `library/products.json` and carry over to new versions.
