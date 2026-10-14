@@ -41,6 +41,12 @@ py -m uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 .venv/Scripts/gwdocs.exe --help                                          # sync, products, remove, stale, ...
 ```
 
+Product tags belong to a document, not a version: `library/products.json` maps each `doc_id` to its
+products (`{"<doc_id>": ["PolicyCenter", ...]}`), so new versions of a tagged document stay tagged.
+`ingest --product` and `products <doc_id>/<version_id> --set` record into it (`--set` retags every
+version of the document); otherwise the map wins over a version's own tags, and documents not in the
+map keep theirs. After editing the file by hand, run `gwdocs sync` to retag all versions (no re-embedding).
+
 Ingestion runs on CPU: expect about 3 s per page; indexing about 2–3 chunks per second.
 
 ## Agent integration

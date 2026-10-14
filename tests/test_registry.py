@@ -10,8 +10,12 @@ from test_index_store import FakeEmbedder, b
 from gwdocs.index import list_documents, open_index, search
 from gwdocs.index.versions import release_key, version_rank
 from gwdocs.registry import (
+    apply_product_map,
     normalize_products,
+    read_manifest,
+    read_product_map,
     register_version,
+    remember_products,
     remove_document_version,
     scan_library,
     set_products,
@@ -185,6 +189,62 @@ def test_set_products_is_reflected_after_reindex(conn, root):
     set_products(version, [])
     register_version(conn, version, embedder)
     assert list_documents(conn)[0]["products"] == []
+
+
+def test_product_map_round_trip_normalizes_and_removes(root):
+    assert read_product_map(root) == {}  # no products.json yet
+    assert remember_products(root, DOC, ["policy center", "Kafka", "PolicyCenter"]) == ["PolicyCenter", "Kafka"]
+    remember_products(root, "another-doc", ["claim center"])
+    text = (root / "products.json").read_text(encoding="utf-8")
+    assert list(json.loads(text)) == ["another-doc", DOC]  # sorted keys
+    assert read_product_map(root) == {DOC: ["PolicyCenter", "Kafka"], "another-doc": ["ClaimCenter"]}
+    assert remember_products(root, DOC, [""]) == []
+    assert read_product_map(root) == {"another-doc": ["ClaimCenter"]}
+    assert [p.name for p in root.iterdir()] == ["products.json"]  # no temp file left behind
+    # Hand edits are normalized on read.
+    (root / "products.json").write_text(json.dumps({DOC: ["billing center"]}), encoding="utf-8")
+    assert read_product_map(root) == {DOC: ["BillingCenter"]}
+
+
+@pytest.mark.parametrize("text", ["{not json", '["PolicyCenter"]', '{"billing-guide": "PolicyCenter"}'])
+def test_invalid_product_map_raises_with_its_path(conn, root, text):
+    make_version(root, "2024.11")
+    (root / "products.json").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="products.json"):
+        read_product_map(root)
+    with pytest.raises(ValueError, match="products.json"):
+        sync_library(conn, root, FakeEmbedder())
+    assert statuses(conn) == {}
+
+
+def test_apply_product_map_retags_only_mapped_docs(root):
+    version = make_version(root, "2024.11", products=["ClaimCenter"])
+    assert apply_product_map(root, version) is False  # not in the map: manifest tags kept
+    assert read_manifest(version)["products"] == ["ClaimCenter"]
+    remember_products(root, DOC, ["PolicyCenter"])
+    assert apply_product_map(root, version) is True
+    assert read_manifest(version)["products"] == ["PolicyCenter"]
+    assert apply_product_map(root, version) is False  # already up to date
+
+
+def test_sync_applies_the_product_map_to_every_version(conn, root):
+    embedder = FakeEmbedder()
+    make_version(root, "2024.11", products=["ClaimCenter"])
+    make_version(root, "2024.11", doc_id="other-doc", products=["ClaimCenter"])
+    sync_library(conn, root, embedder)
+    (root / "products.json").write_text(json.dumps({DOC: ["policy center"]}), encoding="utf-8")
+    make_version(root, "2025.03")  # a new version of a mapped doc starts untagged
+    calls = embedder.calls
+    report = sync_library(conn, root, embedder)
+    assert report["indexed"] == [f"{DOC}/2025.03_2026-01-01"] and report["errors"] == []
+    assert embedder.calls - calls == 1  # retagging does not re-embed
+    products = {d["version_key"]: d["products"] for d in list_documents(conn)}
+    assert products == {
+        f"{DOC}/2024.11_2026-01-01": ["PolicyCenter"],
+        f"{DOC}/2025.03_2026-01-01": ["PolicyCenter"],
+        "other-doc/2024.11_2026-01-01": ["ClaimCenter"],
+    }
+    assert {h.release for h in search(conn, "billing plans", embedder, product="PolicyCenter")} == {"2025.03"}
 
 
 # --- library operations --------------------------------------------------------------------------

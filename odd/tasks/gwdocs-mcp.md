@@ -28,6 +28,8 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - [x] 7. MCP server: search_docs, get_section, get_page, list_documents, get_image
 - [x] 8. Skill + MCP registration in Pi
 - [x] 9. End-to-end validation with real questions
+- [x] 10. Persistent product map: `<library>/products.json` (doc_id -> products) as source of truth; precedence explicit `--product` > map > previous manifest; applied after ingest (also `--no-index`) and on every sync to all versions of a doc; `gwdocs products --set` and `ingest --product` record into the map (TDD, registry + CLI + README)
+- [x] 11. Seed `library/products.json` from the approved tags, run `gwdocs sync`, verify every version keeps its tags and the MCP product filter still works
 
 ## Evidence
 - Task 1: `pytest -q` 2 passed; commit be698be.
@@ -47,8 +49,10 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Library ingest 2026-10-14 (C:\gw\docs\Qusar, 35 PDFs): second run (with swap-retry fix) 18:30 -> 02:04, EXIT 0, 32 indexed + 3 unchanged, no errors in library/logs/ingest-qusar.log; AppEventsForDevelopers.pdf recovered (471 chunks). `gwdocs sync`: 0 indexed, 35 unchanged, 0 errors; 35 versions, all current. MCP `search_docs` spot check ("Gosu enhancement syntax") returns the right Gosu Reference Guide section with code and pages.
 - Product tags 2026-10-14 (user-approved mapping), applied with `gwdocs products` to 34 versions, 0 failures, no re-embedding. Platform docs (Gosu, data model, UI, workflow, admin, config params, globalization, archiving, masking, getting-started) = InsuranceSuite PolicyCenter BillingCenter ClaimCenter; + Integration for integrations-plugins-and-web-services, rest-api-framework, rest-api-client-guide; + CloudAPI for cloud-api consumer/developer. PolicyCenter: policycenter-configuration, product-model-guide, submission-intake. BillingCenter / ClaimCenter: their configuration guides. IntegrationGateway: integration-gateway-administration (framework keeps IntegrationGateway AppEvents). AppEvents: app-events; webhooks = AppEvents Integration. Integration GuidewireCloud: overview-of-cloud-integration, integration-data-manager. GuidewireCloud: cloud-standards, observability-guide. GuidewireHub GuidewireCloud: identity federation hub. `gwdocs list` shows no untagged doc; MCP `search_docs` with product=PolicyCenter returns the Gosu Reference Guide, product=AppEvents returns Webhooks.
 
+- Task 10 (2026-10-14): `<library>/products.json` product map in registry (read/write/remember/apply_product_map, shared `_write_atomic`); applied by ingest (also --no-index), sync, reingest-stale; `ingest --product` and `products --set` record into it (`--set` retags all versions of the doc). Malformed map fails up front (ingest/reingest-stale exit 1 before work). RED: import error, then 8 failing; GREEN fast suite 163 passed / 13 skipped. Review focus: cmd_ingest precedence, cmd_products retag of other versions, sync reads map before removal pass.
+- Task 11: seeded library/products.json from current manifests (35 docs); `gwdocs sync` 35 unchanged, 0 errors; tags before/after identical, 0 untagged; MCP search product=PolicyCenter returns Product Model Guide.
+
 ## Follow-ups (not blocking)
-- Product tags live only in each version's manifest (library/, gitignored): a NEW version of a doc ingested later starts untagged unless `--product` is passed. Consider persisting the doc_id -> products mapping (e.g. a library-level products.json applied on ingest).
 - Release metadata is uneven: gosu-reference-guide has no release; `latest`/`Latest` casing differs across docs (ranking unaffected, `release=` filter is).
 - Oversized code chunks (up to 75k chars) are embedded only by their start; search still found them via FTS in the eval. Revisit if semantic recall on long listings proves weak.
 - First search after server start waits for model load (~13s on CPU).

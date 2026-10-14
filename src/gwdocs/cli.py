@@ -27,9 +27,12 @@ from gwdocs.index import (
 )
 from gwdocs.index.retrieve import safe_join
 from gwdocs.registry import (
+    apply_product_map,
     normalize_products,
     read_manifest,
+    read_product_map,
     register_version,
+    remember_products,
     remove_document_version,
     scan_library,
     set_products,
@@ -178,6 +181,7 @@ def cmd_ingest(args) -> int:
         print(f"error: {error}", file=sys.stderr)
     current_pipeline = pipeline_version()
     products = normalize_products(args.product) if args.product else None
+    product_map = read_product_map(library)  # a malformed map fails before any conversion
     conn = embedder = None
     try:
         for pdf in pdfs:
@@ -191,6 +195,12 @@ def cmd_ingest(args) -> int:
                 else:
                     status = "ingested"
                     version_dir = Path(ingest_pdf(pdf, library, pages=args.pages, products=products))
+                manifest = read_manifest(version_dir)
+                # Explicit --product tags win and are remembered for the document's future versions.
+                if products is not None:
+                    remember_products(library, manifest["doc_id"], products)
+                else:
+                    apply_product_map(library, version_dir, product_map)
                 if not args.no_index:
                     if conn is None:
                         conn, embedder = open_index(_index_file(library)), make_embedder()
@@ -198,7 +208,6 @@ def cmd_ingest(args) -> int:
                     status = result["status"]
                     if status == "duplicate":
                         status += f" of {result['duplicate_of']}"
-                manifest = read_manifest(version_dir)
                 blocks, images = _counts(version_dir)
                 print(
                     f"{manifest['doc_id']}/{manifest['version_id']}  {status}  blocks={blocks} images={images}"
@@ -312,12 +321,33 @@ def cmd_check(args) -> int:
     return 0
 
 
+def _doc_versions(library: Path, doc_id: str) -> list[Path]:
+    versions = []
+    for version_dir in scan_library(library):
+        try:
+            if read_manifest(version_dir).get("doc_id") == doc_id:
+                versions.append(version_dir)
+        except (OSError, ValueError):
+            continue
+    return versions
+
+
 def cmd_products(args) -> int:
-    version_dir = _version_dir(_library(args), args.version_key)
-    products = set_products(version_dir, args.set)
+    library = _library(args)
+    version_dir = _version_dir(library, args.version_key)
+    doc_id = read_manifest(version_dir)["doc_id"]
+    # Tags belong to the document: remember them for future versions and retag the ones on disk.
+    products = remember_products(library, doc_id, args.set)
+    others = [other for other in _doc_versions(library, doc_id) if other != version_dir]
     with _connect(args) as conn:
+        for other in others:
+            set_products(other, products)
+            update_metadata(conn, other, read_manifest(other))
+        set_products(version_dir, products)
         indexed = update_metadata(conn, version_dir, read_manifest(version_dir))
     print(f"{args.version_key}: products = {', '.join(products) or '(none)'}")
+    if others:
+        print(f"also tagged {len(others)} other version(s) of {doc_id}")
     if not indexed:
         print("not indexed yet; run `gwdocs sync` to index it")
     return 0
@@ -359,6 +389,7 @@ def cmd_reingest_stale(args) -> int:
             print(f"{item['version_key']}  {source}")
         print("dry run; pass --yes to re-ingest")
         return 0
+    product_map = read_product_map(library)
     failures = 0
     conn = embedder = None
     try:
@@ -371,6 +402,7 @@ def cmd_reingest_stale(args) -> int:
                 # Keep a partial version partial: re-convert the same pages.
                 pages = read_manifest(item["version_dir"]).get("pages_converted")
                 version_dir = Path(ingest_pdf(item["source_pdf"], library, pages=pages))
+                apply_product_map(library, version_dir, product_map)
                 if conn is None:
                     conn, embedder = open_index(_index_file(library)), make_embedder()
                 status = register_version(conn, version_dir, embedder)["status"]

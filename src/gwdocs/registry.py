@@ -18,6 +18,7 @@ from gwdocs.index.store import index_version, remove_version, update_metadata
 from gwdocs.index.versions import recompute_statuses
 
 KNOWN_PRODUCTS = ("PolicyCenter", "BillingCenter", "ClaimCenter", "IntegrationGateway", "AppEvents")
+PRODUCT_MAP = "products.json"
 
 
 def _product_key(name: str) -> str:
@@ -43,15 +44,18 @@ def read_manifest(version_dir) -> dict:
     return json.loads((Path(version_dir) / "manifest.json").read_text(encoding="utf-8"))
 
 
-def write_manifest(version_dir, manifest: dict) -> None:
-    """Replace `manifest.json` atomically so readers never see a partial file."""
-    path = Path(version_dir) / "manifest.json"
-    tmp = path.with_name(f".manifest.json.tmp-{uuid.uuid4().hex[:8]}")
+def _write_atomic(path: Path, text: str) -> None:
+    """Replace `path` atomically so readers never see a partial file."""
+    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
-        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_manifest(version_dir, manifest: dict) -> None:
+    _write_atomic(Path(version_dir) / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
 
 
 def set_products(version_dir, products) -> list[str]:
@@ -60,6 +64,52 @@ def set_products(version_dir, products) -> list[str]:
     manifest["products"] = normalize_products(products)
     write_manifest(version_dir, manifest)
     return manifest["products"]
+
+
+def read_product_map(library_dir) -> dict[str, list[str]]:
+    """`<library>/products.json`: the product tags of each doc_id, applied to all its versions (also future
+    ones). A missing file is an empty map; a malformed one raises ValueError instead of dropping tags."""
+    path = Path(library_dir) / PRODUCT_MAP
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError
+        raise ValueError(f"invalid product map {path}: {exc}") from None
+    if not isinstance(data, dict) or not all(isinstance(products, list) for products in data.values()):
+        raise ValueError(f"invalid product map {path}: expected {{\"<doc_id>\": [\"<product>\", ...]}}")
+    return {doc_id: normalize_products(products) for doc_id, products in data.items()}
+
+
+def write_product_map(library_dir, mapping: dict) -> None:
+    path = Path(library_dir) / PRODUCT_MAP
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, json.dumps(mapping, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def remember_products(library_dir, doc_id: str, products) -> list[str]:
+    """Record a document's products in the product map; no products removes its entry."""
+    mapping = read_product_map(library_dir)
+    products = normalize_products(products)
+    if products:
+        mapping[doc_id] = products
+    else:
+        mapping.pop(doc_id, None)
+    write_product_map(library_dir, mapping)
+    return products
+
+
+def apply_product_map(library_dir, version_dir, mapping: dict | None = None) -> bool:
+    """Tag a version with its document's products from the map (read from the library unless given);
+    documents not in the map keep their manifest tags. Returns whether the manifest changed."""
+    mapping = read_product_map(library_dir) if mapping is None else mapping
+    manifest = read_manifest(version_dir)
+    products = mapping.get(manifest["doc_id"])
+    if products is None or manifest.get("products") == products:
+        return False
+    manifest["products"] = products
+    write_manifest(version_dir, manifest)
+    return True
 
 
 def _fingerprint(manifest: dict) -> tuple:
@@ -123,7 +173,9 @@ def scan_library(library_dir) -> list[Path]:
 
 def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, force: bool = False) -> dict:
     """Make the index match the library: drop versions whose directory is gone, then register every
-    version directory. Unchanged versions cost no embedding; per-version failures are reported."""
+    version directory, tagged from the product map first. Unchanged versions cost no embedding;
+    per-version failures are reported, while a malformed product map fails the whole sync up front."""
+    product_map = read_product_map(library_dir)
     report: dict[str, list] = {key: [] for key in ("indexed", "reindexed", "unchanged", "duplicate", "removed", "errors")}
     # Removing first lets a version that moved to a new key be indexed instead of flagged as duplicate.
     for row in conn.execute("SELECT version_key, path FROM documents ORDER BY version_key").fetchall():
@@ -132,6 +184,7 @@ def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, f
             report["removed"].append(row["version_key"])
     for version_dir in scan_library(library_dir):
         try:
+            apply_product_map(library_dir, version_dir, product_map)
             result = register_version(conn, version_dir, embedder, force=force)
         except (OSError, ValueError, KeyError) as exc:
             report["errors"].append({"path": str(version_dir), "error": f"{type(exc).__name__}: {exc}"})

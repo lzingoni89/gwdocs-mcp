@@ -144,6 +144,31 @@ def test_ingest_no_index_only_converts(library, converter, tmp_path, capsys):
     assert listed(capsys) == {}
 
 
+def product_map(library: Path) -> dict:
+    return json.loads((library / "products.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("no_index", [False, True])
+def test_ingest_tags_a_new_version_of_a_mapped_doc(library, converter, tmp_path, capsys, no_index):
+    assert run(capsys, "ingest", str(fake_pdf(tmp_path, DOC, "2024.11")), "--product", "policy center")[0] == 0
+    assert product_map(library) == {DOC: ["PolicyCenter"]}
+    code, out, _ = run(capsys, "ingest", str(fake_pdf(tmp_path, DOC, "2025.03")), *(["--no-index"] if no_index else []))
+    assert code == 0 and f"{DOC}/2025.03_2026-01-01" in out
+    assert read_manifest(library / DOC / "2025.03_2026-01-01")["products"] == ["PolicyCenter"]
+    if no_index:
+        run(capsys, "sync")
+    assert listed(capsys)[f"{DOC}/2025.03_2026-01-01"]["products"] == ["PolicyCenter"]
+    hits = json.loads(run(capsys, "search", "billing plans", "--product", "PolicyCenter", "--json")[1])
+    assert hits and {h["release"] for h in hits} == {"2025.03"}
+
+
+def test_ingest_with_an_invalid_product_map_fails_before_converting(library, converter, tmp_path, capsys):
+    library.mkdir()
+    (library / "products.json").write_text("{not json", encoding="utf-8")
+    code, _, err = run(capsys, "ingest", str(fake_pdf(tmp_path, DOC, "2024.11")))
+    assert code == 1 and "products.json" in err and converter == []
+
+
 def test_library_option_overrides_gwdocs_home(library, converter, tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("GWDOCS_INDEX")
     other = tmp_path / "other"
@@ -259,6 +284,24 @@ def test_products_sets_tags_and_refreshes_the_index(library, capsys):
     assert listed(capsys)[f"{DOC}/2024.11_2026-01-01"]["products"] == ["AppEvents"]
 
 
+def test_products_records_the_map_and_retags_every_version_of_the_doc(library, converter, tmp_path, capsys):
+    make_version(library, "2024.11")
+    make_version(library, "2025.03")
+    make_version(library, "2024.11", doc_id="other-doc", products=["ClaimCenter"])
+    run(capsys, "sync")
+    code, out, _ = run(capsys, "products", f"{DOC}/2024.11_2026-01-01", "--set", "integration gateway")
+    assert code == 0 and "1 other version" in out
+    assert product_map(library) == {DOC: ["IntegrationGateway"]}
+    assert {k: d["products"] for k, d in listed(capsys).items()} == {
+        f"{DOC}/2024.11_2026-01-01": ["IntegrationGateway"],
+        f"{DOC}/2025.03_2026-01-01": ["IntegrationGateway"],
+        "other-doc/2024.11_2026-01-01": ["ClaimCenter"],
+    }
+    # The next version of the document inherits the tags.
+    assert run(capsys, "ingest", str(fake_pdf(tmp_path, DOC, "2026.01")))[0] == 0
+    assert listed(capsys)[f"{DOC}/2026.01_2026-01-01"]["products"] == ["IntegrationGateway"]
+
+
 def test_remove_requires_yes_to_delete_files(library, capsys):
     make_version(library, "2024.11")
     make_version(library, "2025.03")
@@ -293,8 +336,10 @@ def test_stale_and_reingest_stale(library, converter, tmp_path, capsys):
     code, out, _ = run(capsys, "reingest-stale")
     assert code == 0 and "dry run" in out and converter == []
 
+    (library / "products.json").write_text(json.dumps({DOC: ["AppEvents"]}), encoding="utf-8")
     code, out, _ = run(capsys, "reingest-stale", "--yes")
     assert code == 0 and converter == [old / "source.pdf"]
+    assert read_manifest(old)["products"] == ["AppEvents"]
     assert f"{DOC}/2024.11_2026-01-01  indexed" in out and "2023.10_2026-01-01  skipped: needs the original PDF" in out
     assert read_manifest(old)["pipeline_version"] == cli.pipeline_version()
     assert [item for item in run(capsys, "stale")[1].splitlines() if "2024.11" in item] == []
