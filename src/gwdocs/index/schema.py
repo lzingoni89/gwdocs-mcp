@@ -8,7 +8,12 @@ import sqlite_vec
 from gwdocs.config import index_path
 
 SCHEMA_VERSION = 1
+# How content is derived at index time (format 2: compacted tables, one vector per window of a chunk).
+# An index in another format is refused until `gwdocs reindex` rebuilds it.
+INDEX_FORMAT = 2
 VEC_TABLE = "chunk_vectors"
+VEC_MAP = "chunk_vector_map"
+REINDEX_PENDING = "reindex_pending"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -90,6 +95,10 @@ class EmbeddingModelMismatch(SearchIndexError):
     pass
 
 
+class IndexFormatError(SearchIndexError):
+    pass
+
+
 def connect(path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(path) if path else index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -123,6 +132,10 @@ def _create(conn: sqlite3.Connection) -> None:
         set_meta(conn, "schema_version", SCHEMA_VERSION)
     elif int(version) != SCHEMA_VERSION:
         raise SchemaVersionError(f"index schema v{version} != expected v{SCHEMA_VERSION}; rebuild the index")
+    # An index without a format is new, or was built before formats existed (v1) if it holds content.
+    if get_meta(conn, "index_format") is None and not vectors_ready(conn):
+        if conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None:
+            set_meta(conn, "index_format", INDEX_FORMAT)
 
 
 def _statements(script: str) -> list[str]:
@@ -151,6 +164,21 @@ def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
     conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
 
 
+def delete_meta(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+
+
+def check_format(conn: sqlite3.Connection, *, allow_pending: bool = False) -> None:
+    """Raise unless the index is in INDEX_FORMAT; `allow_pending` accepts an upgrade still re-indexing."""
+    found = get_meta(conn, "index_format") or "1"
+    if int(found) != INDEX_FORMAT:
+        raise IndexFormatError(
+            f"the index is in format v{found} but this gwdocs needs v{INDEX_FORMAT}; run `gwdocs reindex` to upgrade it"
+        )
+    if not allow_pending and get_meta(conn, REINDEX_PENDING):
+        raise IndexFormatError(f"the upgrade to index format v{INDEX_FORMAT} did not finish; run `gwdocs reindex` to complete it")
+
+
 def vectors_ready(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (VEC_TABLE,)).fetchone() is not None
 
@@ -168,8 +196,17 @@ def check_model(conn: sqlite3.Connection, model_id: str, dim: int) -> None:
 
 
 def create_vectors(conn: sqlite3.Connection, model_id: str, dim: int) -> None:
-    """(Re)create the vector table for `model_id`; call inside a transaction."""
+    """(Re)create the vector storage for `model_id`; call inside a transaction.
+
+    A chunk has one vector per embedded window: `VEC_MAP` gives the chunk of every vector rowid.
+    """
+    conn.execute(f"DROP TABLE IF EXISTS {VEC_MAP}")
     conn.execute(f"DROP TABLE IF EXISTS {VEC_TABLE}")
-    conn.execute(f"CREATE VIRTUAL TABLE {VEC_TABLE} USING vec0(chunk_rowid INTEGER PRIMARY KEY, embedding float[{int(dim)}] distance_metric=cosine)")
+    conn.execute(f"CREATE VIRTUAL TABLE {VEC_TABLE} USING vec0(embedding float[{int(dim)}] distance_metric=cosine)")
+    conn.execute(
+        f"CREATE TABLE {VEC_MAP} (vector_rowid INTEGER PRIMARY KEY,"
+        " chunk_rowid INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE)"
+    )
+    conn.execute(f"CREATE INDEX {VEC_MAP}_chunk ON {VEC_MAP}(chunk_rowid)")
     set_meta(conn, "embed_model", model_id)
     set_meta(conn, "embed_dim", int(dim))

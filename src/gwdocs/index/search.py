@@ -6,10 +6,12 @@ from dataclasses import dataclass
 import sqlite_vec
 
 from gwdocs.index.embed import Embedder
-from gwdocs.index.schema import VEC_TABLE, check_model, vectors_ready
+from gwdocs.index.schema import VEC_MAP, VEC_TABLE, check_format, check_model, vectors_ready
 from gwdocs.index.text import fts_query, identifier_terms
 
 CANDIDATES = 50
+# Windows of one chunk compete for KNN slots, so the semantic leg fetches more vectors than it keeps chunks.
+KNN_NEIGHBOURS = CANDIDATES * 4
 RRF_K = 60
 # bm25 column weights for (context, text, aux): body and section context outrank identifier expansions.
 BM25_WEIGHTS = (2.0, 1.0, 0.5)
@@ -72,16 +74,20 @@ def _lexical(conn: sqlite3.Connection, query: str, clauses: list[str], params: l
 
 
 def _semantic(conn: sqlite3.Connection, vector: list[float], clauses: list[str], params: list, restrict: bool) -> list[int]:
-    sql = f"SELECT chunk_rowid FROM {VEC_TABLE} WHERE embedding MATCH ? AND k = ?"
-    args: list = [sqlite_vec.serialize_float32(vector), CANDIDATES]
+    """Chunk ids nearest to `vector`, each ranked by its best (closest) window."""
+    knn = f"SELECT rowid, distance FROM {VEC_TABLE} WHERE embedding MATCH ? AND k = ?"
+    args: list = [sqlite_vec.serialize_float32(vector), KNN_NEIGHBOURS]
     if restrict:
-        sql += (
-            " AND chunk_rowid IN (SELECT c.id FROM chunks c JOIN documents d ON d.version_key = c.version_key WHERE "
-            + " AND ".join(clauses)
-            + ")"
+        knn += (
+            f" AND rowid IN (SELECT m.vector_rowid FROM {VEC_MAP} m JOIN chunks c ON c.id = m.chunk_rowid"
+            " JOIN documents d ON d.version_key = c.version_key WHERE " + " AND ".join(clauses) + ")"
         )
         args += params
-    return [row[0] for row in conn.execute(sql + " ORDER BY distance", args)]
+    sql = (
+        f"SELECT m.chunk_rowid FROM ({knn}) v JOIN {VEC_MAP} m ON m.vector_rowid = v.rowid"
+        " GROUP BY m.chunk_rowid ORDER BY min(v.distance), m.chunk_rowid LIMIT ?"
+    )
+    return [row[0] for row in conn.execute(sql, [*args, CANDIDATES])]
 
 
 def search(
@@ -100,6 +106,7 @@ def search(
     Chunks containing the query's compound identifiers (camelCase, dotted, snake_case) verbatim are
     ranked above all others, so exact lookups such as `allowOverwrite` surface their definition.
     """
+    check_format(conn)
     clauses, params = _filters(doc_id, release, product, include_superseded)
     lexical = _lexical(conn, query, clauses, params)
     semantic: list[int] = []

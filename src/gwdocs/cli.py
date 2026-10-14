@@ -24,8 +24,10 @@ from gwdocs.index import (
     rebuild_vectors,
     search,
     update_metadata,
+    upgrade_index,
 )
 from gwdocs.index.retrieve import safe_join
+from gwdocs.index.schema import INDEX_FORMAT
 from gwdocs.registry import (
     apply_product_map,
     normalize_products,
@@ -248,10 +250,14 @@ def cmd_sync(args) -> int:
 
 def cmd_reindex(args) -> int:
     with _connect(args) as conn:
+        embedder = make_embedder()
         if args.rebuild_vectors:
-            print(f"rebuilt vectors for {rebuild_vectors(conn, make_embedder())} chunks")
+            print(f"rebuilt vectors for {rebuild_vectors(conn, embedder)} chunks")
             return 0
-        return _print_report(sync_library(conn, _library(args), make_embedder(), force=True), args.json)
+        if upgrade_index(conn, embedder):
+            print(f"upgrading the index to format v{INDEX_FORMAT}: re-indexing every version (cached embeddings are reused)",
+                  file=sys.stderr, flush=True)
+        return _print_report(sync_library(conn, _library(args), embedder, force=True), args.json)
 
 
 def cmd_list(args) -> int:

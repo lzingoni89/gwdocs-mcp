@@ -9,10 +9,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_index_store import FakeEmbedder, b
+from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_registry import make_version
 
 from gwdocs import cli
+from gwdocs.index import open_index
 from gwdocs.registry import normalize_products, read_manifest
 
 DOC = "billing-guide"
@@ -207,6 +208,27 @@ def test_sync_reindex_and_rebuild_vectors(library, capsys, monkeypatch):
     code, out, _ = run(capsys, "reindex", "--rebuild-vectors")
     assert code == 0 and "rebuilt vectors for 2 chunks" in out
     assert "billing plans" in run(capsys, "search", "billing plans")[1].lower()
+
+
+def test_reindex_upgrades_an_old_format_index_and_keeps_the_embedding_cache(library, capsys):
+    make_version(library, "2024.11")
+    make_version(library, "2025.03")
+    assert run(capsys, "sync")[0] == 0
+    index_file = Path(os.environ["GWDOCS_INDEX"])
+    conn = open_index(index_file)
+    cache = {row[0] for row in conn.execute("SELECT key FROM embedding_cache")}
+    downgrade_to_format_1(conn)
+    conn.close()
+
+    for argv in (("search", "billing plans"), ("sync",), ("reindex", "--rebuild-vectors")):
+        code, _, err = run(capsys, *argv)
+        assert code == 1 and "gwdocs reindex" in err, argv
+    code, out, err = run(capsys, "reindex")
+    assert code == 0 and "2 reindexed" in out and "format" in err
+    assert "billing plans" in run(capsys, "search", "billing plans")[1].lower()
+    conn = open_index(index_file)
+    assert cache <= {row[0] for row in conn.execute("SELECT key FROM embedding_cache")}
+    conn.close()
 
 
 def test_list_prints_a_table(library, capsys):

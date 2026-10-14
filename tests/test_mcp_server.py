@@ -11,7 +11,7 @@ import anyio
 import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from test_index_store import FakeEmbedder, b
+from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 
 from gwdocs import mcp_server
 from gwdocs.index import open_index
@@ -302,6 +302,16 @@ async def test_tools_explain_how_to_build_a_missing_index(tmp_path, embedder):
             result = await client.call_tool(name, args)
             assert "gwdocs ingest" in error_text(result)
     assert not missing.parent.exists()  # reading never creates the index
+
+
+async def test_tools_ask_for_a_reindex_on_an_old_format_index(index_file, embedder):
+    conn = open_index(index_file)
+    downgrade_to_format_1(conn)
+    conn.close()
+    server = mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False)
+    async with Client(server) as client:
+        for name, args in (("search_docs", {"query": "Camel"}), ("list_documents", {})):
+            assert "gwdocs reindex" in error_text(await client.call_tool(name, args))
 
 
 async def test_warmup_loads_the_embedder_in_the_background(index_file):

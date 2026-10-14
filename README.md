@@ -17,7 +17,9 @@ PDF ──ingest──▶ library/<doc_id>/<version_id>/     ──sync──▶
   repeated page decorations are dropped. The original PDF is kept as `source.pdf`.
 - **Index** (`gwdocs.index`): section-aware chunks, BM25 + local embeddings (`BAAI/bge-base-en-v1.5`,
   override with `GWDOCS_EMBED_MODEL`) fused with RRF and an exact-identifier boost. Embeddings are cached
-  by content, so re-ingesting a new revision only embeds what changed.
+  by content, so re-ingesting a new revision only embeds what changed. Tables are stored with their
+  markdown padding collapsed (library files are untouched); a chunk longer than the model's 512 tokens is
+  embedded as overlapping windows, and search ranks it by its best window.
 - **Versions** (`gwdocs.registry`): one `current` version per document: the last imported one, whatever its
   release (re-ingesting the same PDF keeps its place); older versions stay queryable as `superseded`.
 
@@ -48,6 +50,9 @@ version of the document); otherwise the map wins over a version's own tags, and 
 map keep theirs. After editing the file by hand, run `gwdocs sync` to retag all versions (no re-embedding).
 
 Ingestion runs on CPU: expect about 3 s per page; indexing about 2–3 chunks per second.
+
+After upgrading gwdocs, run `gwdocs reindex` if search (or the MCP server) reports an older index format:
+it rebuilds the index from the library in place, reusing cached embeddings; no PDF is converted again.
 
 ## Agent integration
 

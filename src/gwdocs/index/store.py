@@ -10,11 +10,27 @@ import sqlite_vec
 
 from gwdocs.index.chunking import chunk_blocks
 from gwdocs.index.embed import Embedder
-from gwdocs.index.schema import VEC_TABLE, check_model, create_vectors, transaction, vectors_ready
-from gwdocs.index.text import embed_input, expand_identifiers
+from gwdocs.index.schema import (
+    INDEX_FORMAT,
+    REINDEX_PENDING,
+    VEC_MAP,
+    VEC_TABLE,
+    check_format,
+    check_model,
+    create_vectors,
+    get_meta,
+    set_meta,
+    transaction,
+    vectors_ready,
+)
+from gwdocs.index.text import compact_table, embed_input, expand_identifiers
 from gwdocs.index.versions import recompute_statuses
 
 EMBED_BATCH = 256
+# Windows over a chunk longer than the model reads start every ~80% of a window, so they overlap.
+WINDOW_STRIDE = 0.8
+# Tokens left free in a window: re-tokenizing a window that starts mid-word can add one or two.
+WINDOW_MARGIN = 4
 
 
 def _log(message: str) -> None:
@@ -75,6 +91,31 @@ def _store_cache(conn: sqlite3.Connection, entries: dict[str, bytes]) -> None:
     conn.executemany("INSERT OR IGNORE INTO embedding_cache(key, vector) VALUES (?, ?)", entries.items())
 
 
+def window_inputs(embedder: Embedder, document_name: str, section_path, text: str) -> list[str]:
+    """Embedding inputs of one chunk: its `embed_input` when the model reads it whole, else overlapping
+    windows of its text cut on token boundaries, each with the same document/section header and fitting."""
+    whole = embed_input(document_name, section_path, text)
+    if embedder.count_tokens(whole) <= embedder.max_tokens:
+        return [whole]
+    header = embedder.count_tokens(embed_input(document_name, section_path, ""))
+    size = max(embedder.max_tokens - header - WINDOW_MARGIN, embedder.max_tokens // 4)
+    windows = embedder.split_tokens(text, size, max(1, int(size * WINDOW_STRIDE)))
+    return [embed_input(document_name, section_path, window) for window in windows]
+
+
+def _embed_chunks(conn: sqlite3.Connection, embedder: Embedder, inputs: list[list[str]]) -> tuple[list[list[bytes]], dict[str, bytes]]:
+    """`embed_cached` over the windows of every chunk, with the vectors grouped back per chunk."""
+    flat, fresh = embed_cached(conn, embedder, [text for windows in inputs for text in windows])
+    vectors = iter(flat)
+    return [[next(vectors) for _ in windows] for windows in inputs], fresh
+
+
+def _insert_vectors(conn: sqlite3.Connection, chunk_rowid: int, vectors: list[bytes]) -> None:
+    for vector in vectors:
+        vector_rowid = conn.execute(f"INSERT INTO {VEC_MAP}(chunk_rowid) VALUES (?)", (chunk_rowid,)).lastrowid
+        conn.execute(f"INSERT INTO {VEC_TABLE}(rowid, embedding) VALUES (?, ?)", (vector_rowid, vector))
+
+
 def _ensure_vectors(conn: sqlite3.Connection, embedder: Embedder) -> None:
     check_model(conn, embedder.model_id, embedder.dim)
     if not vectors_ready(conn):
@@ -85,7 +126,12 @@ def _delete_version(conn: sqlite3.Connection, version_key: str) -> None:
     ids = [(row[0],) for row in conn.execute("SELECT id FROM chunks WHERE version_key = ?", (version_key,))]
     conn.executemany("DELETE FROM chunks_fts WHERE rowid = ?", ids)
     if vectors_ready(conn):
-        conn.executemany(f"DELETE FROM {VEC_TABLE} WHERE chunk_rowid = ?", ids)
+        # The map rows go with the chunks (ON DELETE CASCADE); the vectors must be deleted first.
+        conn.execute(
+            f"DELETE FROM {VEC_TABLE} WHERE rowid IN (SELECT m.vector_rowid FROM {VEC_MAP} m"
+            " JOIN chunks c ON c.id = m.chunk_rowid WHERE c.version_key = ?)",
+            (version_key,),
+        )
     conn.execute("DELETE FROM documents WHERE version_key = ?", (version_key,))
 
 
@@ -97,14 +143,17 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
     started = time.perf_counter()
     version_dir = Path(version_dir).resolve()
     manifest, blocks = load_version(version_dir)
+    # Tables lose their markdown padding before anything is stored, chunked or embedded.
+    blocks = [{**block, "text": compact_table(block["text"])} if block["kind"] == "table" else block for block in blocks]
     version_key = f"{manifest['doc_id']}/{manifest['version_id']}"
     name = manifest["document_name"]
     sections = _sections(version_key, blocks)
     chunks = chunk_blocks(blocks)
-    inputs = [embed_input(name, chunk.section_path, chunk.text) for chunk in chunks]
 
+    check_format(conn, allow_pending=True)
     check_model(conn, embedder.model_id, embedder.dim)
-    vectors, fresh = embed_cached(conn, embedder, inputs)
+    inputs = [window_inputs(embedder, name, chunk.section_path, chunk.text) for chunk in chunks]
+    vectors, fresh = _embed_chunks(conn, embedder, inputs)
 
     with transaction(conn):
         _ensure_vectors(conn, embedder)
@@ -136,7 +185,7 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
             ],
         )
         per_section: dict[str, int] = {}
-        for chunk, vector in zip(chunks, vectors):
+        for chunk, chunk_vectors in zip(chunks, vectors):
             sid = sections[chunk.section_path]["id"]
             n = per_section[sid] = per_section.get(sid, -1) + 1
             chunk_id = hashlib.sha1(f"{version_key}\n{sid}\n{n}".encode("utf-8")).hexdigest()[:16]
@@ -150,12 +199,19 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
                 "INSERT INTO chunks_fts(rowid, context, text, aux) VALUES (?, ?, ?, ?)",
                 (rowid, context, chunk.text, expand_identifiers(chunk.text)),
             )
-            conn.execute(f"INSERT INTO {VEC_TABLE}(chunk_rowid, embedding) VALUES (?, ?)", (rowid, vector))
+            _insert_vectors(conn, rowid, chunk_vectors)
         _store_cache(conn, fresh)
         recompute_statuses(conn, manifest["doc_id"])
 
-    stats = {"version_key": version_key, "chunks": len(chunks), "embedded": len(fresh), "cached": len(chunks) - len(fresh)}
-    _log(f"{version_key}: {stats['chunks']} chunks ({stats['embedded']} embedded) in {time.perf_counter() - started:.1f}s")
+    windows = sum(len(group) for group in inputs)
+    stats = {
+        "version_key": version_key, "chunks": len(chunks), "vectors": windows, "embedded": len(fresh),
+        "cached": windows - len(fresh),
+    }
+    _log(
+        f"{version_key}: {stats['chunks']} chunks, {windows} vectors ({stats['embedded']} embedded)"
+        f" in {time.perf_counter() - started:.1f}s"
+    )
     return stats
 
 
@@ -178,6 +234,7 @@ def update_metadata(conn: sqlite3.Connection, version_dir, manifest: dict) -> bo
 
 def remove_version(conn: sqlite3.Connection, version_key: str) -> bool:
     """Delete a version and all its rows, promoting the next newest; returns False when it was not indexed."""
+    check_format(conn, allow_pending=True)
     with transaction(conn):
         row = conn.execute("SELECT doc_id FROM documents WHERE version_key = ?", (version_key,)).fetchone()
         _delete_version(conn, version_key)
@@ -188,14 +245,30 @@ def remove_version(conn: sqlite3.Connection, version_key: str) -> bool:
 
 def rebuild_vectors(conn: sqlite3.Connection, embedder: Embedder) -> int:
     """Recreate every chunk vector with `embedder` (e.g. after changing the model); returns the chunk count."""
+    check_format(conn)
     rows = conn.execute(
         "SELECT c.id, c.text, d.document_name, s.path FROM chunks c"
         " JOIN documents d ON d.version_key = c.version_key JOIN sections s ON s.section_id = c.section_id ORDER BY c.id"
     ).fetchall()
-    inputs = [embed_input(row["document_name"], json.loads(row["path"]), row["text"]) for row in rows]
-    vectors, fresh = embed_cached(conn, embedder, inputs)
+    inputs = [window_inputs(embedder, row["document_name"], json.loads(row["path"]), row["text"]) for row in rows]
+    vectors, fresh = _embed_chunks(conn, embedder, inputs)
     with transaction(conn):
         create_vectors(conn, embedder.model_id, embedder.dim)
-        conn.executemany(f"INSERT INTO {VEC_TABLE}(chunk_rowid, embedding) VALUES (?, ?)", [(row["id"], v) for row, v in zip(rows, vectors)])
+        for row, chunk_vectors in zip(rows, vectors):
+            _insert_vectors(conn, row["id"], chunk_vectors)
         _store_cache(conn, fresh)
     return len(rows)
+
+
+def upgrade_index(conn: sqlite3.Connection, embedder: Embedder) -> bool:
+    """Move an index in an older format to INDEX_FORMAT by recreating its vector storage (the embedding cache
+    is kept). It stays flagged as pending until every version is re-indexed, which `sync_library(force=True)`
+    does and then clears. Returns False when the index already is in the current format."""
+    if get_meta(conn, "index_format") == str(INDEX_FORMAT):
+        return False
+    with transaction(conn):
+        create_vectors(conn, embedder.model_id, embedder.dim)
+        set_meta(conn, "index_format", INDEX_FORMAT)
+        set_meta(conn, REINDEX_PENDING, 1)
+    _log(f"index upgraded to format v{INDEX_FORMAT}; every version must be re-indexed")
+    return True

@@ -35,7 +35,7 @@ from pydantic import Field  # noqa: E402
 from gwdocs.config import index_path  # noqa: E402
 from gwdocs.index import SearchIndexError, get_page, get_section, list_documents, resolve_image, search  # noqa: E402
 from gwdocs.index.embed import Embedder  # noqa: E402
-from gwdocs.index.schema import SCHEMA_VERSION, connect, get_meta  # noqa: E402
+from gwdocs.index.schema import SCHEMA_VERSION, check_format, connect, get_meta  # noqa: E402
 from gwdocs.index.store import section_id as make_section_id  # noqa: E402
 from gwdocs.registry import normalize_products  # noqa: E402
 
@@ -180,6 +180,7 @@ class DocsService:
                     raise ToolError(
                         f"index schema v{version} != expected v{SCHEMA_VERSION}; ask the user to run `gwdocs reindex`"
                     )
+                check_format(conn)  # an older-format index asks for `gwdocs reindex` instead of mixing formats
                 yield conn
         except (SearchIndexError, sqlite3.Error) as exc:
             raise ToolError(f"cannot read the documentation index: {exc}") from exc

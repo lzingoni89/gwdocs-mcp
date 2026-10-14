@@ -6,6 +6,9 @@ _TERM = re.compile(r"\w+(?:[.\-/]\w+)*")
 # Identifier candidates in document text, e.g. allowOverwrite, ig.rest.global.library, spec_copy.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+# Padding in Docling's markdown tables: column-wide cells and separator rows.
+_BLANK_RUN = re.compile(r"[ \t]{2,}")
+_DASH_RUN = re.compile(r"-{3,}")
 
 STOPWORDS = frozenset(
     "a an and are as at be by can do does for from how i in into is it of on or should that the "
@@ -17,6 +20,15 @@ def embed_input(document_name: str, section_path, text: str) -> str:
     """Text that is embedded and whose hash keys the embedding cache."""
     context = " > ".join([document_name, *section_path])
     return f"{context}\n\n{text}"
+
+
+def compact_table(text: str) -> str:
+    """Collapse the padding of markdown table rows (lines starting with `|`): runs of spaces/tabs become one
+    space and runs of dashes `---`, so alignment colons and cell text are kept. Other lines are untouched."""
+    return "\n".join(
+        _DASH_RUN.sub("---", _BLANK_RUN.sub(" ", line)) if line.lstrip().startswith("|") else line
+        for line in text.split("\n")
+    )
 
 
 def split_identifier(token: str) -> list[str]:

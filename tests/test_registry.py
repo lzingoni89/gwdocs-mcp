@@ -5,9 +5,10 @@ import shutil
 from pathlib import Path
 
 import pytest
-from test_index_store import FakeEmbedder, b
+from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 
-from gwdocs.index import list_documents, open_index, search
+from gwdocs.index import IndexFormatError, list_documents, open_index, search
+from gwdocs.index.store import upgrade_index
 from gwdocs.index.versions import release_key, version_rank
 from gwdocs.registry import (
     apply_product_map,
@@ -343,3 +344,61 @@ def test_list_documents_reports_registry_fields(conn, root):
     assert old["products"] == ["ClaimCenter"]
     assert old["revision"] == "2026-01-01" and old["pipeline_version"] == "1" and old["chunks"] > 0
     assert docs[0]["pipeline_version"] == "2"
+
+
+# --- index format --------------------------------------------------------------------------------
+
+def test_a_forced_sync_upgrades_an_old_format_index_keeping_the_embedding_cache(conn, root):
+    embedder = FakeEmbedder()
+    for release in ("2024.11", "2025.03"):
+        register_version(conn, make_version(root, release), embedder)
+    cache = {row[0] for row in conn.execute("SELECT key FROM embedding_cache")}
+    downgrade_to_format_1(conn)
+    with pytest.raises(IndexFormatError, match="gwdocs reindex"):
+        register_version(conn, root / DOC / "2024.11_2026-01-01", embedder)
+    with pytest.raises(IndexFormatError, match="gwdocs reindex"):
+        sync_library(conn, root, embedder)
+
+    calls = embedder.calls
+    report = sync_library(conn, root, embedder, force=True)
+    assert len(report["reindexed"]) == 2 and not report["errors"]
+    assert embedder.calls == calls  # every vector came from the kept embedding cache
+    assert cache <= {row[0] for row in conn.execute("SELECT key FROM embedding_cache")}
+    assert conn.execute("SELECT value FROM meta WHERE key = 'index_format'").fetchone()[0] == "2"
+    chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+    assert conn.execute("SELECT count(*) FROM chunk_vector_map").fetchone()[0] == chunks
+    assert search(conn, "billing plans", embedder)
+    assert sync_library(conn, root, embedder)["unchanged"]  # a plain sync works again
+
+
+def test_an_interrupted_upgrade_keeps_asking_for_a_reindex(conn, root):
+    embedder = FakeEmbedder()
+    register_version(conn, make_version(root, "2024.11"), embedder)
+    downgrade_to_format_1(conn)
+    assert upgrade_index(conn, embedder)  # new vector storage, versions not re-indexed yet
+    with pytest.raises(IndexFormatError, match="gwdocs reindex"):
+        search(conn, "billing plans", embedder)
+    with pytest.raises(IndexFormatError, match="gwdocs reindex"):
+        sync_library(conn, root, embedder)
+    assert sync_library(conn, root, embedder, force=True)["reindexed"]
+    assert search(conn, "billing plans", embedder)
+    assert not upgrade_index(conn, embedder)
+
+
+def test_an_upgrade_finishes_once_every_indexed_version_is_reindexed(conn, root):
+    embedder = FakeEmbedder()
+    register_version(conn, make_version(root, "2024.11"), embedder)
+    indexed_then_broken = make_version(root, "2025.03")
+    register_version(conn, indexed_then_broken, embedder)
+    downgrade_to_format_1(conn)
+    (indexed_then_broken / "blocks.jsonl").rename(root / "blocks.jsonl.bak")
+    assert sync_library(conn, root, embedder, force=True)["errors"]
+    with pytest.raises(IndexFormatError, match="did not finish"):  # 2025.03 still has format 1 rows
+        search(conn, "billing plans", embedder)
+
+    remove_document_version(conn, root, f"{DOC}/2025.03_2026-01-01")
+    never_indexed = make_version(root, "2026.01")
+    (never_indexed / "blocks.jsonl").unlink()
+    report = sync_library(conn, root, embedder, force=True)
+    assert report["errors"] and report["reindexed"] == [f"{DOC}/2024.11_2026-01-01"]
+    assert search(conn, "billing plans", embedder)  # a folder that never was indexed does not block it

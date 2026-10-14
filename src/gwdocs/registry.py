@@ -13,8 +13,8 @@ from pathlib import Path
 
 from gwdocs.index.embed import Embedder
 from gwdocs.index.retrieve import safe_join
-from gwdocs.index.schema import transaction
-from gwdocs.index.store import index_version, remove_version, update_metadata
+from gwdocs.index.schema import REINDEX_PENDING, check_format, delete_meta, transaction
+from gwdocs.index.store import index_version, remove_version, update_metadata, upgrade_index
 from gwdocs.index.versions import recompute_statuses
 
 KNOWN_PRODUCTS = ("PolicyCenter", "BillingCenter", "ClaimCenter", "IntegrationGateway", "AppEvents")
@@ -136,6 +136,7 @@ def register_version(conn: sqlite3.Connection, version_dir, embedder: Embedder, 
     Returns `{"version_key", "status"}` plus `duplicate_of` for duplicates and the index `stats` when it
     indexed. Unchanged versions still refresh their manifest metadata (e.g. products) without embedding.
     """
+    check_format(conn, allow_pending=True)
     version_dir = Path(version_dir).resolve()
     manifest = read_manifest(version_dir)
     key = f"{manifest['doc_id']}/{manifest['version_id']}"
@@ -174,8 +175,15 @@ def scan_library(library_dir) -> list[Path]:
 def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, force: bool = False) -> dict:
     """Make the index match the library: drop versions whose directory is gone, then register every
     version directory, tagged from the product map first. Unchanged versions cost no embedding;
-    per-version failures are reported, while a malformed product map fails the whole sync up front."""
+    per-version failures are reported, while a malformed product map fails the whole sync up front.
+
+    `force` re-indexes every version and so also upgrades an index in an older format; without it such an
+    index is refused (`IndexFormatError`)."""
     product_map = read_product_map(library_dir)
+    if force:
+        upgrade_index(conn, embedder)
+    else:
+        check_format(conn)
     report: dict[str, list] = {key: [] for key in ("indexed", "reindexed", "unchanged", "duplicate", "removed", "errors")}
     # Removing first lets a version that moved to a new key be indexed instead of flagged as duplicate.
     for row in conn.execute("SELECT version_key, path FROM documents ORDER BY version_key").fetchall():
@@ -196,6 +204,9 @@ def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, f
     with transaction(conn):
         for (doc_id,) in conn.execute("SELECT DISTINCT doc_id FROM documents").fetchall():
             recompute_statuses(conn, doc_id)
+        refreshed = set(report["indexed"]) | set(report["reindexed"])
+        if force and all(key in refreshed for (key,) in conn.execute("SELECT version_key FROM documents")):
+            delete_meta(conn, REINDEX_PENDING)  # every indexed version is now in the current index format
     return report
 
 

@@ -6,9 +6,11 @@ import re
 from pathlib import Path
 
 import pytest
+import sqlite_vec
 
 from gwdocs.index import (
     EmbeddingModelMismatch,
+    IndexFormatError,
     get_page,
     get_section,
     index_version,
@@ -24,10 +26,28 @@ IG = "Integration Gateway Framework"
 
 
 class FakeEmbedder:
-    """Hashed bag of words: fast, offline and deterministic; counts every embedded text."""
+    """Hashed bag of words: fast, offline and deterministic; counts and records every embedded text.
 
-    def __init__(self, model_id: str = "fake-bow", dim: int = 64):
-        self.model_id, self.dim, self.calls = model_id, dim, 0
+    Tokens are whitespace-separated words plus 2 special tokens and, like a real model, a document is
+    only read up to `max_tokens`.
+    """
+
+    SPECIAL = 2
+
+    def __init__(self, model_id: str = "fake-bow", dim: int = 64, max_tokens: int = 512):
+        self.model_id, self.dim, self.max_tokens, self.calls = model_id, dim, max_tokens, 0
+        self.inputs: list[str] = []
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split()) + self.SPECIAL
+
+    def split_tokens(self, text: str, size: int, stride: int) -> list[str]:
+        words, windows, start = text.split(), [], 0
+        while True:
+            windows.append(" ".join(words[start : start + size]))
+            if start + size >= len(words):
+                return windows
+            start += stride
 
     def _vector(self, text: str) -> list[float]:
         vector = [0.0] * self.dim
@@ -38,7 +58,8 @@ class FakeEmbedder:
 
     def embed_documents(self, texts):
         self.calls += len(texts)
-        return [self._vector(t) for t in texts]
+        self.inputs += texts
+        return [self._vector(" ".join(t.split()[: self.max_tokens - self.SPECIAL])) for t in texts]
 
     def embed_query(self, text):
         return self._vector(text)
@@ -122,7 +143,7 @@ def index(tmp_path: Path, library):
 
 
 def counts(conn) -> dict:
-    tables = ["documents", "sections", "blocks", "chunks", "chunk_vectors", "embedding_cache"]
+    tables = ["documents", "sections", "blocks", "chunks", "chunk_vectors", "chunk_vector_map", "embedding_cache"]
     result = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
     result["fts"] = conn.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'gateway OR events'").fetchone()[0]
     return result
@@ -133,6 +154,7 @@ def test_open_index_sets_up_schema(tmp_path: Path):
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "1"
+    assert conn.execute("SELECT value FROM meta WHERE key = 'index_format'").fetchone()[0] == "2"
     conn.close()
     open_index(tmp_path / "x" / "index.sqlite").close()  # reopening an existing index is fine
 
@@ -212,6 +234,7 @@ def test_remove_version_deletes_every_row(index):
     assert not remove_version(conn, "app-events/2025.03_r1")
     remaining = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
     assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] == remaining
+    assert conn.execute("SELECT count(DISTINCT chunk_rowid) FROM chunk_vector_map").fetchone()[0] == remaining
     assert conn.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'kafka'").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM sections WHERE version_key LIKE 'app-events/%'").fetchone()[0] == 0
     assert all(h.document_name == IG for h in search(conn, "Kafka App Events", embedder))
@@ -292,3 +315,177 @@ def test_resolve_image(index, library, tmp_path: Path):
         resolve_image(conn, key, "images/missing.png")
     with pytest.raises(KeyError):
         resolve_image(conn, "missing/v", "images/p2_1.png")
+
+
+# --- compact tables --------------------------------------------------------------------------------
+
+OPS = ("Ops Guide", "Ports")
+PADDED_TABLE = "**Ports**\n\n|  Port     |  Use              |\n|-----------|:-----------------:|\n|  8080     |  HTTP   traffic   |"
+COMPACT_TABLE = "**Ports**\n\n| Port | Use |\n|---|:---:|\n| 8080 | HTTP traffic |"
+PADDED_CODE = "```yaml\nserver:\n    port:     8080\n    |  not   a table  |\n    # ----------\n```"
+
+
+def test_table_blocks_are_indexed_compact_and_code_is_untouched(tmp_path: Path):
+    blocks = [b("heading", "## Ports", OPS, 1), b("table", PADDED_TABLE, OPS, 1), b("code", PADDED_CODE, OPS, 1)]
+    version_dir = write_version(tmp_path / "library", "ops-guide", "1_r1", "Ops Guide", "1", blocks)
+    on_disk = (version_dir / "blocks.jsonl").read_text(encoding="utf-8")
+    conn, embedder = open_index(tmp_path / "index.sqlite"), FakeEmbedder()
+    index_version(conn, version_dir, embedder)
+
+    stored = dict(conn.execute("SELECT kind, text FROM blocks WHERE kind != 'heading'").fetchall())
+    assert stored == {"table": COMPACT_TABLE, "code": PADDED_CODE}
+    (chunk_text,) = [row[0] for row in conn.execute("SELECT text FROM chunks")]
+    assert COMPACT_TABLE in chunk_text and PADDED_CODE in chunk_text and PADDED_TABLE not in chunk_text
+    assert COMPACT_TABLE in embedder.inputs[0] and PADDED_CODE in embedder.inputs[0]
+    sid = conn.execute("SELECT section_id FROM sections").fetchone()[0]
+    assert get_section(conn, sid)["markdown"] == f"## Ports\n\n{COMPACT_TABLE}\n\n{PADDED_CODE}"
+    assert COMPACT_TABLE in get_page(conn, "ops-guide/1_r1", 1)["markdown"]
+    assert search(conn, "HTTP traffic", embedder)[0].text == chunk_text
+    assert (version_dir / "blocks.jsonl").read_text(encoding="utf-8") == on_disk  # the library is not rewritten
+    conn.close()
+
+
+# --- windows over long chunks ----------------------------------------------------------------------
+
+ZOO = ("Zoo Guide", "Habitats")
+OTHER = ("Zoo Guide", "Feeding")
+
+
+def zoo_version(root: Path, words: list[str]) -> Path:
+    blocks = [
+        b("heading", "## Habitats", ZOO, 1),
+        b("paragraph", " ".join(words), ZOO, 1),
+        b("heading", "## Feeding", OTHER, 2),
+        # Shares one word with the long chunk's tail: it outranks that chunk when the tail is never embedded.
+        b("paragraph", "Keepers feed the animals twice a day with fresh produce and clean every burrow.", OTHER, 2),
+    ]
+    return write_version(root, "zoo-guide", "1_r1", "Zoo Guide", "1", blocks)
+
+
+def long_words(n: int = 200, tail: tuple[str, ...] = (), every: str | None = None) -> list[str]:
+    words = [every if every and i % 15 == 0 else f"w{i}" for i in range(n)]
+    return words[: n - len(tail)] + list(tail)
+
+
+class AliasEmbedder(FakeEmbedder):
+    """Embeds a query as other words, so a semantic match needs no shared term with the text (no FTS hit)."""
+
+    def __init__(self, aliases: dict[str, str], **kwargs):
+        super().__init__(**kwargs)
+        self.aliases = aliases
+
+    def embed_query(self, text):
+        return self._vector(self.aliases.get(text, text))
+
+
+def vectors_per_chunk(conn) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT c.text, count(*) FROM chunk_vector_map m JOIN chunks c ON c.id = m.chunk_rowid GROUP BY c.id"
+    ).fetchall()
+    return {text: n for text, n in rows}
+
+
+def test_short_chunk_has_one_vector_and_long_chunk_has_overlapping_windows(tmp_path: Path):
+    words = long_words()
+    conn, embedder = open_index(tmp_path / "index.sqlite"), FakeEmbedder(max_tokens=60)
+    index_version(conn, zoo_version(tmp_path / "library", words), embedder)
+
+    per_chunk = vectors_per_chunk(conn)
+    long_text = next(text for text in per_chunk if "w0" in text)
+    short_text = next(text for text in per_chunk if "Keepers" in text)
+    assert per_chunk[short_text] == 1
+    assert per_chunk[long_text] > 1
+    assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] == sum(per_chunk.values())
+
+    header = "Zoo Guide > Zoo Guide > Habitats\n\n"
+    windows = [text for text in embedder.inputs if text.startswith(header)]
+    assert len(windows) == per_chunk[long_text]
+    assert all(embedder.count_tokens(text) <= embedder.max_tokens for text in windows)
+    bodies = [text[len(header):].split() for text in windows]
+    assert bodies[0][:3] == ["##", "Habitats", "w0"] and bodies[-1][-1] == words[-1]
+    assert all(later[0] in earlier for earlier, later in zip(bodies, bodies[1:]))  # consecutive windows overlap
+    assert set(long_text.split()) == {word for body in bodies for word in body}  # and cover the whole text
+    assert embedder.inputs.count(f"Zoo Guide > Zoo Guide > Feeding\n\n{short_text}") == 1  # short input unchanged (cache key)
+    conn.close()
+
+
+def test_search_finds_a_long_chunk_by_its_last_window(tmp_path: Path):
+    words = long_words(tail=("quokka", "zebrafish", "burrow"))
+    embedder = AliasEmbedder({"where do island marsupials sleep": "quokka zebrafish burrow"}, dim=1024, max_tokens=60)
+    conn = open_index(tmp_path / "index.sqlite")
+    index_version(conn, zoo_version(tmp_path / "library", words), embedder)
+
+    hits = search(conn, "where do island marsupials sleep", embedder)
+    assert hits and hits[0].section_path == list(ZOO) and "quokka" in hits[0].text
+    assert [h.chunk_id for h in hits].count(hits[0].chunk_id) == 1
+    conn.close()
+
+
+def test_a_chunk_matched_by_several_windows_counts_once(tmp_path: Path):
+    embedder = AliasEmbedder({"marsupial lodging": "kangaroo"}, dim=1024, max_tokens=60)
+    conn = open_index(tmp_path / "index.sqlite")
+    index_version(conn, zoo_version(tmp_path / "library", long_words(every="kangaroo")), embedder)
+    assert max(vectors_per_chunk(conn).values()) > 1
+
+    hits = search(conn, "marsupial lodging", embedder)
+    assert hits[0].section_path == list(ZOO)
+    assert hits[0].score == pytest.approx(1 / 61)  # best window only: rank 1 in the semantic leg, no lexical hit
+    assert len(hits) == len({h.chunk_id for h in hits})
+    conn.close()
+
+
+def test_removing_a_version_removes_all_its_window_vectors(tmp_path: Path, library):
+    conn, embedder = open_index(tmp_path / "index.sqlite"), FakeEmbedder(max_tokens=60)
+    index_version(conn, library["events"], embedder)
+    events = conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]
+    index_version(conn, zoo_version(tmp_path / "library", long_words()), embedder)
+    assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] > events + 2
+
+    assert remove_version(conn, "zoo-guide/1_r1")
+    assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] == events
+    assert conn.execute("SELECT count(*) FROM chunk_vector_map").fetchone()[0] == events
+    conn.close()
+
+
+def test_rebuild_vectors_embeds_windows_too(tmp_path: Path):
+    conn, embedder = open_index(tmp_path / "index.sqlite"), FakeEmbedder(max_tokens=60)
+    index_version(conn, zoo_version(tmp_path / "library", long_words()), embedder)
+    before = vectors_per_chunk(conn)
+    other = FakeEmbedder(model_id="fake-other", dim=32, max_tokens=60)
+    assert rebuild_vectors(conn, other) == 2
+    assert vectors_per_chunk(conn) == before
+    assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] == sum(before.values())
+    conn.close()
+
+
+# --- index format ----------------------------------------------------------------------------------
+
+def downgrade_to_format_1(conn) -> None:
+    """Lay an index out as format 1 did: one vector per chunk keyed by the chunk id, no `index_format`."""
+    dim = int(conn.execute("SELECT value FROM meta WHERE key = 'embed_dim'").fetchone()[0])
+    conn.execute("DROP TABLE IF EXISTS chunk_vector_map")
+    conn.execute("DROP TABLE IF EXISTS chunk_vectors")
+    conn.execute(f"CREATE VIRTUAL TABLE chunk_vectors USING vec0(chunk_rowid INTEGER PRIMARY KEY, embedding float[{dim}] distance_metric=cosine)")
+    vector = sqlite_vec.serialize_float32([1.0] + [0.0] * (dim - 1))
+    for (rowid,) in conn.execute("SELECT id FROM chunks").fetchall():
+        conn.execute("INSERT INTO chunk_vectors(chunk_rowid, embedding) VALUES (?, ?)", (rowid, vector))
+    conn.execute("DELETE FROM meta WHERE key = 'index_format'")
+
+
+def test_an_old_format_index_is_refused_with_a_reindex_hint(index, library, tmp_path: Path):
+    conn, embedder = index
+    downgrade_to_format_1(conn)
+    conn.close()
+    conn = open_index(tmp_path / "index.sqlite")  # reopening does not relabel it as the new format
+    attempts = [
+        lambda: search(conn, "allowOverwrite", embedder),
+        lambda: index_version(conn, library["ig"], embedder),
+        lambda: rebuild_vectors(conn, embedder),
+        lambda: remove_version(conn, "app-events/2025.03_r1"),
+    ]
+    for attempt in attempts:
+        with pytest.raises(IndexFormatError, match="gwdocs reindex"):
+            attempt()
+    assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 2
+    conn.close()
+

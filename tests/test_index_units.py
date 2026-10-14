@@ -1,12 +1,17 @@
 """Pure index helpers: chunking, FTS query building, identifier expansion, fusion, image paths."""
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from test_index_store import FakeEmbedder
 
 from gwdocs.index.chunking import chunk_blocks, split_table
+from gwdocs.index.embed import SentenceTransformerEmbedder
 from gwdocs.index.retrieve import safe_join
 from gwdocs.index.search import rrf
-from gwdocs.index.text import embed_input, expand_identifiers, fts_query, identifier_terms
+from gwdocs.index.store import window_inputs
+from gwdocs.index.text import compact_table, embed_input, expand_identifiers, fts_query, identifier_terms
 
 
 def block(kind, text, path=("Guide", "Intro"), page=1):
@@ -113,6 +118,74 @@ def test_image_blocks_stay_inline():
 def test_embed_input_prefixes_document_and_section_path():
     assert embed_input("Integration Gateway", ["A", "B"], "body") == "Integration Gateway > A > B\n\nbody"
     assert embed_input("Integration Gateway", [], "body") == "Integration Gateway\n\nbody"
+
+
+# --- compact tables ------------------------------------------------------------------------
+
+
+def test_compact_table_collapses_cell_padding_and_separator_runs():
+    padded = "|  Name        |  Description            |\n|--------------|-------------------------|\n|  a  |  first   value  |"
+    assert compact_table(padded) == "| Name | Description |\n|---|---|\n| a | first value |"
+
+
+def test_compact_table_keeps_alignment_colons_and_short_separators():
+    assert compact_table("|:-------|--------:|:------:|---|") == "|:---|---:|:---:|---|"
+    assert compact_table("  |\tx\t\t|  y |") == " |\tx | y |"
+
+
+def test_compact_table_leaves_non_table_lines_alone():
+    text = "**Caption   with   spaces**\n\n    indented  text  ---------\n| a   | b |\nafter  the ----- table"
+    assert compact_table(text) == "**Caption   with   spaces**\n\n    indented  text  ---------\n| a | b |\nafter  the ----- table"
+
+
+def test_compact_table_is_idempotent():
+    once = compact_table("|  x   |   y  |\n|:-----|-----:|\n| 1 |  2   |")
+    assert compact_table(once) == once
+
+
+# --- windows over long chunks --------------------------------------------------------------
+
+
+def test_window_inputs_keep_a_fitting_chunk_whole():
+    embedder = FakeEmbedder(max_tokens=20)
+    text = " ".join(f"w{i}" for i in range(15))  # header "Doc > A" is 3 words + 2 special tokens: 20 in total
+    assert window_inputs(embedder, "Doc", ["A"], text) == [embed_input("Doc", ["A"], text)]
+
+
+def test_window_inputs_split_a_long_chunk_into_overlapping_header_prefixed_windows():
+    embedder = FakeEmbedder(max_tokens=20)
+    words = [f"w{i}" for i in range(50)]
+    inputs = window_inputs(embedder, "Doc", ["A"], " ".join(words))
+    assert len(inputs) > 1
+    assert all(text.startswith("Doc > A\n\n") for text in inputs)
+    assert all(embedder.count_tokens(text) <= embedder.max_tokens for text in inputs)
+    bodies = [text.split("\n\n", 1)[1].split() for text in inputs]
+    assert bodies[0][0] == "w0" and bodies[-1][-1] == "w49"
+    assert all(later[0] in earlier for earlier, later in zip(bodies, bodies[1:]))
+    assert {word for body in bodies for word in body} == set(words)
+
+
+class StubTokenizer:
+    """Whitespace tokens with BERT-style special tokens and character offsets, like a fast tokenizer."""
+
+    def __call__(self, text, add_special_tokens=True, return_offsets_mapping=False, verbose=True):
+        spans = [m.span() for m in re.finditer(r"\S+", text)]
+        result = {"input_ids": ([101] if add_special_tokens else []) + [7] * len(spans) + ([102] if add_special_tokens else [])}
+        if return_offsets_mapping:
+            result["offset_mapping"] = spans
+        return result
+
+
+def test_sentence_transformer_embedder_counts_and_splits_with_its_tokenizer():
+    embedder = SentenceTransformerEmbedder("BAAI/bge-base-en-v1.5")
+    embedder._model = SimpleNamespace(tokenizer=StubTokenizer(), max_seq_length=512)
+    assert embedder.max_tokens == 512
+    assert embedder.count_tokens("a b c") == 5  # special tokens included
+    text = "alpha beta  gamma\ndelta epsilon"
+    # Windows are slices of the original text, so spacing and newlines survive.
+    assert embedder.split_tokens(text, 2, 1) == ["alpha beta", "beta  gamma", "gamma\ndelta", "delta epsilon"]
+    assert embedder.split_tokens(text, 3, 2) == ["alpha beta  gamma", "gamma\ndelta epsilon"]
+    assert embedder.split_tokens("one two", 5, 4) == ["one two"]
 
 
 # --- identifier expansion ------------------------------------------------------------------
