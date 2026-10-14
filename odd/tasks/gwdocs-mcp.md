@@ -44,7 +44,10 @@ Goal: ingest licensed Guidewire PDF documentation (~20 docs, PolicyCenter, Integ
 - Change 2026-10-13 (current = last imported): RED 3 failing (rank, Latest-vs-2025.03, import_time) -> GREEN; fast suite with GWDOCS_SAMPLE_PDF set 165 passed. Library ingest of C:\gw\docs\Qusar (35 PDFs, 8088 pages) running in background with the previous code; run `gwdocs sync` after it ends to recompute statuses with the new rule.
 - Fix 2026-10-13 (swap rename retry): Qusar run lost AppEventsForDevelopers.pdf to `PermissionError [WinError 5]` renaming the fresh `.tmp-` version dir (antivirus/indexer lock); writer now retries swap renames with backoff (0.5..8s). RED 2 -> GREEN; fast suite 153 passed / 13 skipped (sample PDF). The running ingest keeps the old code: re-run `gwdocs ingest C:\gw\docs\Qusar` after it ends to pick up failed PDFs (done ones are skipped), then `gwdocs sync`.
 
+- Library ingest 2026-10-14 (C:\gw\docs\Qusar, 35 PDFs): second run (with swap-retry fix) 18:30 -> 02:04, EXIT 0, 32 indexed + 3 unchanged, no errors in library/logs/ingest-qusar.log; AppEventsForDevelopers.pdf recovered (471 chunks). `gwdocs sync`: 0 indexed, 35 unchanged, 0 errors; 35 versions, all current. MCP `search_docs` spot check ("Gosu enhancement syntax") returns the right Gosu Reference Guide section with code and pages.
+
 ## Follow-ups (not blocking)
+- Product tags: only integration-gateway-framework has `products`; the other 34 docs have none, so `product=` filters miss them. Mapping doc -> products pending user review.
+- Release metadata is uneven: gosu-reference-guide has no release; `latest`/`Latest` casing differs across docs (ranking unaffected, `release=` filter is).
 - Oversized code chunks (up to 75k chars) are embedded only by their start; search still found them via FTS in the eval. Revisit if semantic recall on long listings proves weak.
 - First search after server start waits for model load (~13s on CPU).
-- Only one document ingested so far; ingest the remaining ~19 PDFs with `gwdocs ingest <folder> --product ...` (~18 min per 350 pages + ~7 min indexing).
