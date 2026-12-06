@@ -1,4 +1,5 @@
-"""Guidewire Cloud Assurance rules: import each plugin release as a versioned, data-only ruleset.
+"""Guidewire rules: import each Cloud Assurances plugin release and the Guidewire Studio inspections as versioned,
+data-only rulesets.
 
 Kept free of Docling, torch and SQLite so the CLI and the MCP server load it cheaply.
 """
@@ -19,6 +20,7 @@ from gwdocs.rules.store import (
     RULESET_SCHEMA,
     current_ruleset,
     import_plugin,
+    import_studio,
     list_rulesets,
     read_ruleset,
     rules_dir,
@@ -37,6 +39,7 @@ __all__ = [
     "current_ruleset",
     "html_to_text",
     "import_plugin",
+    "import_studio",
     "language_of",
     "list_rulesets",
     "lookup_internal_api",

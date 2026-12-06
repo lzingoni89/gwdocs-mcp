@@ -1,4 +1,5 @@
-"""Rulesets in the library: `<library>/rules/<language>/<version>/ruleset.json` plus the imported `source.zip`.
+"""Rulesets in the library: `<library>/rules/<language>/<version>/ruleset.json`, plus the imported `source.zip` for a
+Cloud Assurances plugin (a Guidewire Studio import, language `studio`, keeps only the ruleset).
 
 The current ruleset of a language is the last imported one, whatever its version; re-importing the same
 zip keeps its import time, so it keeps its place (the same rule as document versions).
@@ -13,10 +14,13 @@ from pathlib import Path
 
 from gwdocs.ingest.version import import_time
 from gwdocs.rules.plugin import RulesError, parse_plugin
+from gwdocs.rules.studio import parse_studio
 
 RULESET_SCHEMA = 1
 RULES_DIR = "rules"
 RULESET_FILE = "ruleset.json"
+STUDIO_LANGUAGE = "studio"
+STUDIO_PLUGIN_ID = "guidewire-studio"
 SOURCE_FILE = "source.zip"
 # Seconds to wait before each retry of a swap rename that Windows denied (antivirus and indexer locks).
 RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
@@ -143,4 +147,30 @@ def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
     }
     status = "reimported" if target.exists() else "imported"
     _write_dir(target, {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8"), SOURCE_FILE: data})
+    return {"status": status, "path": target, "ruleset": ruleset}
+
+
+def import_studio(directory, library, *, now: str | None = None) -> dict:
+    """Import a Guidewire Studio directory (the application, its `studio/` or its plugins directory) as
+    `<library>/rules/studio/<version>/ruleset.json`; the jars are not copied.
+
+    Returns `{"status": "imported" | "reimported", "path": <version dir>, "ruleset": {...}}`. Raises
+    RulesError (a ValueError) before writing anything when the directory has no Guidewire Inspections plugin.
+    """
+    parsed = parse_studio(directory, str(directory))
+    sources = dict(sorted(parsed["sources"].items()))
+    sha256 = hashlib.sha256("\n".join(f"{name}:{digest}" for name, digest in sources.items()).encode("utf-8")).hexdigest()
+    target = rules_dir(library) / STUDIO_LANGUAGE / parsed["version"]
+    try:
+        previous = read_ruleset(target)
+    except (OSError, ValueError):
+        previous = {}
+    now = now or datetime.now(UTC).isoformat(timespec="microseconds")
+    ruleset = {
+        "schema": RULESET_SCHEMA, "plugin_id": STUDIO_PLUGIN_ID, "language": STUDIO_LANGUAGE, "version": parsed["version"],
+        "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "sources": sources, "rules": parsed["rules"],
+        "reference_rules": [], "internal_api": {}, "settings": {}, "conventions": parsed["conventions"], "warnings": parsed["warnings"],
+    }
+    status = "reimported" if target.exists() else "imported"
+    _write_dir(target, {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")})
     return {"status": status, "path": target, "ruleset": ruleset}

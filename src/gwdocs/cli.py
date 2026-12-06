@@ -41,7 +41,7 @@ from gwdocs.registry import (
     stale_versions,
     sync_library,
 )
-from gwdocs.rules import MISSING_RULESET, SOURCE_LANGUAGES, check_code, current_ruleset, import_plugin, language_of, list_rulesets, ruleset_language
+from gwdocs.rules import MISSING_RULESET, SOURCE_LANGUAGES, check_code, current_ruleset, import_plugin, import_studio, language_of, list_rulesets, ruleset_language
 
 SNIPPET_CHARS = 300
 
@@ -424,7 +424,8 @@ def cmd_reingest_stale(args) -> int:
 
 
 def cmd_rules_import(args) -> int:
-    result = import_plugin(args.zip, _library(args))
+    source = Path(args.source)
+    result = import_studio(source, _library(args)) if source.is_dir() else import_plugin(source, _library(args))
     ruleset = result["ruleset"]
     for warning in ruleset["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
@@ -550,7 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("reingest-stale", cmd_reingest_stale, "Re-ingest stale versions from their source.pdf.")
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
 
-    rules_help = "Cloud Assurance rules: import a Cloud Assurances plugin release, list the imported rulesets and check source files."
+    rules_help = ("Cloud Assurance rules and Guidewire Studio inspections: import a Cloud Assurances plugin release or a Guidewire "
+                  "Studio directory, list the imported rulesets and check source files.")
     p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
     rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
 
@@ -560,9 +562,14 @@ def build_parser() -> argparse.ArgumentParser:
         return q
 
     q = rules_command("import", cmd_rules_import,
-                      "Import a Cloud Assurances plugin zip as the current ruleset of its language (re-importing a version replaces it).")
-    q.add_argument("zip", metavar="ZIP", help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip")
-    q = rules_command("list", cmd_rules_list, "List imported rulesets; the last imported one of each language is current.")
+                      "Import a Cloud Assurances plugin zip as the current ruleset of its language, or a Guidewire Studio directory "
+                      "(the application directory, its studio/ or studio/plugins/ directory) as the current studio ruleset. "
+                      "Re-importing a version replaces it.")
+    q.add_argument("source", metavar="ZIP_OR_DIR",
+                   help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>")
+    q = rules_command("list", cmd_rules_list,
+                      "List imported rulesets (java from the Cloud Assurances plugin, studio from Guidewire Studio); "
+                      "the last imported one of each language is current.")
     q.add_argument("--json", action="store_true", help="print JSON")
     q = rules_command("check", cmd_rules_check,
                       "Check a Java or Gosu file against the current Java plugin ruleset (a text check of imports and qualified names, "

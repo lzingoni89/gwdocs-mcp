@@ -91,6 +91,32 @@ imported classes are matched against the rules (JDBC, file system, keystore, mul
 cryptography, internal APIs). It is not the type analysis the IntelliJ plugin performs: it does not replace
 the plugin, but keeps generated code from starting out in violation. Reference rules are listed, not checked.
 
+### Guidewire Studio inspections
+
+`rules import` also takes the directory of an InsuranceSuite application (or its `studio/` or `studio/plugins/`
+directory) and imports the inspections of its Guidewire Studio IntelliJ plugins as the `studio` ruleset:
+
+```bash
+.venv/Scripts/gwdocs.exe rules import C:/gw/<app>        # or C:/gw/<app>/studio, C:/gw/<app>/studio/plugins
+```
+
+It reads the jars under `plugins/ij-studio-extras/lib` (Guidewire Inspections, required), `plugins/ij-studio/lib`
+(Guidewire Studio), `plugins/ij-gosu/lib` (OS Gosu) and `plugins/gradle-plugins/ij-studio-gradle-plugins.jar` (code
+style); a missing optional plugin is a warning. As with the Cloud Assurances plugin, only resource files
+(`plugin.xml`, message bundles, inspection descriptions, templates, `Project.xml`) and the string constants of
+class files are read. It writes `library/rules/studio/<version>/ruleset.json` (the version of the Guidewire
+Inspections plugin) without copying the jars; `sources` lists each jar read with its sha256. The ruleset holds:
+
+- `rules`: one per inspection of the three plugins, in plugin order, with id (`XT-026`, `GS-002`, ... or the short
+  name when there is none), title, plugin, group, language, level, `enabled_by_default`, description, `message`
+  and `messages`. A few inspections also name the text check that will cover them (`check`) and the class and
+  method names read from their class files (`patterns`).
+- `conventions`: the Gosu and Java code style of `Project.xml` (`options`, `indent`, `import_layout`), the Gosu
+  live templates (`name`, `description`, `text`, `variables`), the file templates and the formatter samples.
+
+`rules list` shows the `studio` ruleset beside the Cloud Assurance one. The Studio rules are not checked by
+`rules check` yet: the import makes the catalog and the conventions available.
+
 ## Agent integration
 
 MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`):
