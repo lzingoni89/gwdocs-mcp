@@ -48,7 +48,7 @@ Input: source text, language (`java` or `gosu`), optional product and file path.
 
 ## Tasks
 - [x] T1 (S1-S3) worker — `gwdocs.rules` importer (zip -> ruleset.json, class-constant reader), storage/current-version lookup, CLI `rules import` and `rules list`, tests with synthetic zips, README. Commit: 09bdf83
-- [x] T2 (S2, S4) worker + inline — checker, CLI `rules check`, MCP tools, skill + README, tests. Commit: (this commit)
+- [x] T2 (S2, S4) worker + inline — checker, CLI `rules check`, MCP tools, skill + README, tests. Commit: 6ae685f
 - [x] T3 (S1) inline — import the real plugin zip into the library and check real Java samples through the MCP service. Commit: n/a (library is gitignored)
 
 ## Log
