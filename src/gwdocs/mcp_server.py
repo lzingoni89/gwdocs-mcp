@@ -32,12 +32,13 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp_types import TextContent, ToolAnnotations  # noqa: E402
 from pydantic import Field  # noqa: E402
 
-from gwdocs.config import index_path  # noqa: E402
+from gwdocs.config import index_path, library_dir  # noqa: E402
 from gwdocs.index import SearchIndexError, get_page, get_section, list_documents, resolve_image, search  # noqa: E402
 from gwdocs.index.embed import Embedder  # noqa: E402
 from gwdocs.index.schema import SCHEMA_VERSION, check_format, connect, get_meta  # noqa: E402
 from gwdocs.index.store import section_id as make_section_id  # noqa: E402
 from gwdocs.registry import normalize_products  # noqa: E402
+from gwdocs.rules import RulesError, check_code, current_ruleset, lookup_internal_api, rules_summary, ruleset_language  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +60,22 @@ get_page / get_toc) before answering; do not answer from snippets alone. Cite th
 and page(s) of what you use. Narrow with `product` (or `doc_id`), not `release`: most documents declare \
 'Latest' or a different release string, or none, so a `release` filter silently hides most of the \
 library. Searches already target the current (last imported) version of each document; use `release` \
-only together with `doc_id` and include_superseded=true to compare versions of one document.\
+only together with `doc_id` and include_superseded=true to compare versions of one document. \
+Before writing Guidewire Java or Gosu code (xCenters or Integration Gateway), call list_assurance_rules; \
+after writing it, call check_code and fix its findings (lookup_internal_api gives replacements for internal \
+APIs) before presenting the code. check_code is a text check of imports and qualified names, not the \
+Cloud Assurances plugin itself.\
 """
 
 MISSING_INDEX = (
     "The Guidewire documentation index does not exist yet ({path}). Ask the user to build it with "
     "`gwdocs ingest <pdf or folder>` (or `gwdocs sync` if the library is already converted)."
+)
+
+
+MISSING_RULESET = (
+    "No Cloud Assurance ruleset has been imported into {library}. Ask the user to import the Cloud Assurances plugin "
+    "with `gwdocs rules import <zip>`."
 )
 
 
@@ -314,10 +325,46 @@ class DocsService:
                 "source": source, "max_depth": max_depth, "toc": roots}
 
 
+class RulesService:
+    """The Cloud Assurance tools' logic over the rulesets of one library; each call reads the current ruleset."""
+
+    def __init__(self, library: Path | str):
+        self.library = Path(library)
+
+    def _ruleset(self, language: str) -> dict:
+        try:
+            ruleset = current_ruleset(self.library, ruleset_language(language))
+        except RulesError as exc:
+            raise ToolError(str(exc)) from None
+        except (OSError, ValueError) as exc:
+            raise ToolError(f"cannot read the Cloud Assurance rulesets: {exc}") from exc
+        if ruleset is None:
+            raise ToolError(MISSING_RULESET.format(library=self.library))
+        return ruleset
+
+    def list_assurance_rules(self, language: str = "java") -> dict:
+        return rules_summary(self._ruleset(language))
+
+    def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None) -> dict:
+        ruleset = self._ruleset(language)
+        products = normalize_products([product]) if product else []
+        try:
+            return check_code(ruleset, code, language, product=products[0] if products else None, path=path or None)
+        except RulesError as exc:
+            raise ToolError(str(exc)) from None
+
+    def lookup_internal_api(self, symbol: str) -> dict:
+        if not symbol or not symbol.strip():
+            raise ToolError("symbol must not be empty")
+        return lookup_internal_api(self._ruleset("java"), symbol)
+
+
 def build_server(index_file: Path | str | None = None, embedder_factory: Callable[[], Embedder] | None = None,
-                 warmup: bool | None = None) -> MCPServer:
-    """The `gwdocs` MCP server over `index_file` (default: the configured index)."""
+                 warmup: bool | None = None, library: Path | str | None = None) -> MCPServer:
+    """The `gwdocs` MCP server over `index_file` (default: the configured index) and the rulesets of
+    `library` (default: the configured library)."""
     service = DocsService(index_file or index_path(), embedder_factory)
+    rules = RulesService(library or library_dir())
     if warmup is None:
         warmup = os.environ.get("GWDOCS_MCP_WARMUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 
@@ -408,6 +455,45 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         null have no indexed section of their own (use get_page with their page instead).
         """
         return _json(service.get_toc(version_key, max_depth))
+
+    @server.tool(annotations=read_only)
+    def list_assurance_rules(
+        language: Annotated[str, Field(description="Source language of the code to write: 'java' or 'gosu' (both use the "
+                                                   "current Java plugin ruleset).")] = "java",
+    ) -> TextContent:
+        """List the Guidewire Cloud Assurance rules of the current plugin ruleset: version, and per rule its id,
+        title, standard, level, description, products it applies to (empty = all), whether check_code checks it,
+        and pattern counts. Reference rules (id + title) are named but not checked. Call it before writing
+        Guidewire Java or Gosu code; look up internal-API replacements with lookup_internal_api.
+        """
+        return _json(rules.list_assurance_rules(language))
+
+    @server.tool(annotations=read_only)
+    def check_code(
+        code: Annotated[str, Field(description="The Java or Gosu source to check (a whole file or a snippet with its imports).")],
+        language: Annotated[str, Field(description="'java' or 'gosu' (Gosu `uses` lines are read as imports).")],
+        product: Annotated[str | None, Field(description="The product the code is for, e.g. 'IntegrationGateway' or "
+                                                         "'PolicyCenter'; rules of other products are skipped.")] = None,
+        path: Annotated[str | None, Field(description="The file path, if any; file-system rules skip paths under /src/test/.")] = None,
+    ) -> TextContent:
+        """Check Guidewire Java or Gosu code against the current Cloud Assurance ruleset.
+
+        Returns the ruleset version, findings (rule_id, standard, level, line, match, message and, when known,
+        replacement) and `limits`: a text check of imports and qualified names, not the plugin's type analysis.
+        Run it on generated code and fix the findings before presenting it.
+        """
+        return _json(rules.check_code(code, language, product, path))
+
+    @server.tool(annotations=read_only)
+    def lookup_internal_api(
+        symbol: Annotated[str, Field(description="A qualified class or member, e.g. 'com.guidewire.x.Util' or "
+                                                 "'com.guidewire.x.Util.method()'.")],
+    ) -> TextContent:
+        """Look up a Guidewire internal API in the current ruleset: its replacement, level and whether it must be
+        removed (`match`), else the entries of the same class or starting with the symbol (`related`, at most
+        20, `truncated` when there are more).
+        """
+        return _json(rules.lookup_internal_api(symbol))
 
     return server
 

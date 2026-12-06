@@ -63,6 +63,7 @@ Each release of the Guidewire Cloud Assurances IntelliJ plugin is imported as a 
 ```bash
 .venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-Java-<version>.zip"
 .venv/Scripts/gwdocs.exe rules list            # --json for details
+.venv/Scripts/gwdocs.exe rules check src/main/java/Foo.java --product IntegrationGateway   # --language java|gosu, --json
 ```
 
 The import reads the plugin's resource files (`plugin.xml`, inspection descriptions, message bundle,
@@ -78,6 +79,18 @@ When Guidewire ships a new plugin release, import it the same way: the last impo
 language is the current one, and re-importing a version replaces it. Rulesets are licensed content, so they
 live in the gitignored library and the repository holds no rule data.
 
+`rules check` reads the language from the extension (`.java`; `.gs`, `.gsx`, `.gst` for Gosu) or `--language`,
+and checks both languages against the current Java plugin ruleset (the plugin release is the ruleset; the
+source language only changes how imports are read). It prints one line per finding
+(`<file>:<line>  <LEVEL>  <rule_id>  <message>`, plus `-> <replacement>` when known) and exits 1 when there
+are findings. With `--product`, rules for other products are skipped (the logger rule applies to
+`IntegrationGateway` only); the file-system rule skips paths under `/src/test/`.
+
+The check is textual: comments are removed, then imports, fully qualified names and the simple names of
+imported classes are matched against the rules (JDBC, file system, keystore, multithreading, logger,
+cryptography, internal APIs). It is not the type analysis the IntelliJ plugin performs: it does not replace
+the plugin, but keeps generated code from starting out in violation. Reference rules are listed, not checked.
+
 ## Agent integration
 
 MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`):
@@ -90,9 +103,12 @@ MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`
 }
 ```
 
-Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`.
+Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`, and for the Cloud
+Assurance rules `list_assurance_rules`, `check_code` and `lookup_internal_api` (they read the rulesets of
+`GWDOCS_HOME` and work without a documentation index).
 Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
-Guidewire task. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
+Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code, then runs
+`check_code` and fixes the findings (with `lookup_internal_api` for replacements) before presenting it. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
 
 ## Tests
 

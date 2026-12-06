@@ -66,7 +66,7 @@ jpd005.error=Use the approved logger
 jpd006.name=Example cryptography usage
 jpd006.error=Cryptography is not allowed
 jpd007.name=Example internal API usage
-jpd007.fix.with=Replace it with {0}
+jpd007.fix.with=Replace it with {1}
 jpd007.remove=Remove the call
 jpd007.no.fix=No replacement exists
 jpd007.notexist=The member does not exist
@@ -265,7 +265,7 @@ def expected_rules() -> list[dict]:
               "packages": ["com.example.crypto.spi.", "com.example.secure."], "markers": ['("crypto:encrypt', ".pgp("]},
              check="cryptography"),
         rule(6, "Example internal API usage", "", {}, check="internal_api", messages={
-            "fix.with": "Replace it with {0}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
+            "fix.with": "Replace it with {1}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
         }),
     ]
 
@@ -395,7 +395,7 @@ def test_item1_hidden_package_inspection_is_the_internal_api_check(library, tmp_
     hidden = rule_of(ruleset, "JPD-007")
     assert (hidden["short_name"], hidden["check"], hidden["patterns"]) == ("ExampleHiddenPackageMustFix", "internal_api", {})
     assert (hidden["message"], hidden["messages"]) == ("", {
-        "fix.with": "Replace it with {0}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
+        "fix.with": "Replace it with {1}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
     })
     assert rule_of(ruleset, "JPD-001")["messages"] == {"error": "JDBC is not allowed"}
     assert all("messages" in rule for rule in ruleset["rules"])

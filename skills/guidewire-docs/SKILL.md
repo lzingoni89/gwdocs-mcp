@@ -24,6 +24,9 @@ memory: Guidewire APIs, properties and conventions change between releases.
 | `get_toc` | Browse a document's structure when the right search terms are unknown. |
 | `get_page` | Read one PDF page, for exact citation or when a hit spans pages. |
 | `get_image` | View an architecture diagram or screenshot referenced as `![...](images/pN_M.png)`. |
+| `list_assurance_rules` | Guidewire Cloud Assurance rules of the current plugin release: id, title, standard, level, products, whether `check_code` checks it. Call before writing Guidewire Java or Gosu code. |
+| `check_code` | Check generated Java or Gosu (`language`, optional `product` such as `IntegrationGateway`, optional `path`) against the rules; returns findings with line, level, message and replacement. |
+| `lookup_internal_api` | Replacement, level or removal for a Guidewire internal class or member (`com.guidewire.x.Util`, `...Util.method()`). |
 
 ## Workflow
 
@@ -33,6 +36,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 4. **Look at diagrams when architecture matters** (`get_image`).
 5. **Build on what the docs say.** Follow documented patterns, property names, naming conventions and guidelines (e.g. IG development, Camel component and testing guidelines).
 6. **Cite.** When an answer or code decision relies on the docs, cite `document_name`, `release` and page(s).
+7. **Respect Cloud Assurance rules.** Before generating Guidewire Java or Gosu code (xCenters or Integration Gateway), call `list_assurance_rules`. After generating it, run `check_code` with the right `language` and `product`, fix every finding (use `lookup_internal_api` for internal-API replacements) and re-run it before presenting the code. `check_code` is a text check of imports and qualified names, not the type analysis the IntelliJ plugin performs: it does not replace the plugin, but keeps generated code from starting out in violation. Reference rules are listed but not checked: follow them by reading their titles.
 
 ## Hard Rules
 
@@ -40,6 +44,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 - When docs and existing project code disagree, surface the conflict instead of silently choosing one.
 - The documentation is licensed and confidential: do not paste large verbatim excerpts into public places (issues, PRs on public repos, external services). Quote only what the task needs.
 - If the server reports a missing index or no documents, tell the user to ingest PDFs (see Maintenance) instead of guessing.
+- Never present Guidewire Java or Gosu code with open `check_code` findings without saying which ones remain and why. If the rule tools report no imported ruleset, tell the user to run `gwdocs rules import <zip>`.
 
 ## Maintenance (user-run, project `C:\gw\gwdocs-mcp`)
 
@@ -50,6 +55,8 @@ cd /c/gw/gwdocs-mcp
 .venv/Scripts/gwdocs.exe search "query" --product PolicyCenter           # quick check from the shell
 .venv/Scripts/gwdocs.exe check <doc_id>/<version_id>                     # extraction quality report
 .venv/Scripts/gwdocs.exe stale && .venv/Scripts/gwdocs.exe reingest-stale --yes  # after pipeline upgrades
+.venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-Java-<version>.zip"  # each new Cloud Assurances plugin release
+.venv/Scripts/gwdocs.exe rules check <file.java|file.gs> --product IntegrationGateway  # check a file from the shell
 ```
 
 The last imported version of a document becomes `current` automatically; older ones stay queryable. Product tags

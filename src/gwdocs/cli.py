@@ -41,7 +41,7 @@ from gwdocs.registry import (
     stale_versions,
     sync_library,
 )
-from gwdocs.rules import import_plugin, list_rulesets
+from gwdocs.rules import MISSING_RULESET, SOURCE_LANGUAGES, check_code, current_ruleset, import_plugin, language_of, list_rulesets, ruleset_language
 
 SNIPPET_CHARS = 300
 
@@ -452,6 +452,31 @@ def cmd_rules_list(args) -> int:
     return 0
 
 
+def cmd_rules_check(args) -> int:
+    path = Path(args.file)
+    if not path.is_file():
+        raise CommandError(f"{args.file}: not found")
+    language = args.language or language_of(path)
+    if language is None:
+        raise CommandError(f"{args.file}: cannot tell the language from the extension; pass --language java or --language gosu")
+    ruleset = current_ruleset(_library(args), ruleset_language(language))
+    if ruleset is None:
+        raise CommandError(MISSING_RULESET)
+    product = normalize_products([args.product])[0] if args.product else None
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    result = check_code(ruleset, text, language, product=product, path=path.resolve().as_posix())
+    findings = result["findings"]
+    if args.json:
+        _print_json(result)
+        return 1 if findings else 0
+    if not findings:
+        print("no findings")
+    for finding in findings:
+        replacement = f"  -> {finding['replacement']}" if finding.get("replacement") else ""
+        print(f"{args.file}:{finding['line']}  {finding['level']}  {finding['rule_id']}  {finding['message']}{replacement}")
+    return 1 if findings else 0
+
+
 # --- parser --------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -525,7 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("reingest-stale", cmd_reingest_stale, "Re-ingest stale versions from their source.pdf.")
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
 
-    rules_help = "Cloud Assurance rules: import a Cloud Assurances plugin release and list the imported rulesets."
+    rules_help = "Cloud Assurance rules: import a Cloud Assurances plugin release, list the imported rulesets and check source files."
     p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
     rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
 
@@ -538,6 +563,13 @@ def build_parser() -> argparse.ArgumentParser:
                       "Import a Cloud Assurances plugin zip as the current ruleset of its language (re-importing a version replaces it).")
     q.add_argument("zip", metavar="ZIP", help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip")
     q = rules_command("list", cmd_rules_list, "List imported rulesets; the last imported one of each language is current.")
+    q.add_argument("--json", action="store_true", help="print JSON")
+    q = rules_command("check", cmd_rules_check,
+                      "Check a Java or Gosu file against the current Java plugin ruleset (a text check of imports and qualified names, "
+                      "not the plugin's type analysis). Exits 1 when there are findings.")
+    q.add_argument("file", metavar="FILE", help="the source file")
+    q.add_argument("--language", choices=SOURCE_LANGUAGES, help="source language (default: from the extension: .java, .gs/.gsx/.gst)")
+    q.add_argument("--product", metavar="P", help="the product the code is for, e.g. IntegrationGateway (rules for other products are skipped)")
     q.add_argument("--json", action="store_true", help="print JSON")
     return parser
 

@@ -2,6 +2,17 @@
 
 Kept free of Docling, torch and SQLite so the CLI and the MCP server load it cheaply.
 """
+from gwdocs.rules.checker import (
+    LIMITS,
+    MISSING_RULESET,
+    SOURCE_LANGUAGES,
+    check_code,
+    language_of,
+    lookup_internal_api,
+    rule_active,
+    rules_summary,
+    ruleset_language,
+)
 from gwdocs.rules.classfile import read_class_strings
 from gwdocs.rules.plugin import RulesError, check_of, classify, html_to_text, parse_plugin, read_properties
 from gwdocs.rules.store import (
@@ -15,18 +26,27 @@ from gwdocs.rules.store import (
 )
 
 __all__ = [
+    "LIMITS",
+    "MISSING_RULESET",
     "RULESET_SCHEMA",
     "RulesError",
+    "SOURCE_LANGUAGES",
+    "check_code",
     "check_of",
     "classify",
     "current_ruleset",
     "html_to_text",
     "import_plugin",
+    "language_of",
     "list_rulesets",
+    "lookup_internal_api",
     "parse_plugin",
     "read_class_strings",
     "read_properties",
     "read_ruleset",
+    "rule_active",
     "rules_dir",
+    "rules_summary",
     "ruleset_dirs",
+    "ruleset_language",
 ]

@@ -12,10 +12,12 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
+from test_rules_import import INTERNAL_API, plugin_zip
 
 from gwdocs import mcp_server
 from gwdocs.index import open_index
 from gwdocs.registry import register_version
+from gwdocs.rules import LIMITS, import_plugin
 
 pytestmark = pytest.mark.anyio
 
@@ -79,6 +81,8 @@ def make_version(library: Path, release: str) -> Path:
 
 KEY = f"{DOC}/2024.11_2026-01-01"
 OLD_KEY = f"{DOC}/2023.10_2026-01-01"
+RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api"}
+TOOLS = {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc", *RULE_TOOLS}
 
 
 @pytest.fixture
@@ -131,8 +135,9 @@ async def test_server_lists_its_tools_with_typed_schemas_and_instructions(server
     async with Client(server) as client:
         assert client.server_info.name == "gwdocs"
         assert "search_docs" in client.instructions and "get_section" in client.instructions
+        assert "list_assurance_rules" in client.instructions and "check_code" in client.instructions
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert set(tools) == {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc"}
+    assert set(tools) == TOOLS
     search = tools["search_docs"]
     props = search.input_schema["properties"]
     assert search.input_schema["required"] == ["query"]
@@ -143,6 +148,11 @@ async def test_server_lists_its_tools_with_typed_schemas_and_instructions(server
     assert tools["get_section"].input_schema["required"] == ["section_id"]
     assert tools["get_page"].input_schema["properties"]["page"]["type"] == "integer"
     assert all(tool.description for tool in tools.values())
+    assert tools["check_code"].input_schema["required"] == ["code", "language"]
+    assert set(tools["check_code"].input_schema["properties"]) == {"code", "language", "product", "path"}
+    assert tools["lookup_internal_api"].input_schema["required"] == ["symbol"]
+    assert "required" not in tools["list_assurance_rules"].input_schema
+    assert all(tools[name].annotations.read_only_hint for name in RULE_TOOLS)
 
 
 # --- search_docs ---------------------------------------------------------------------------------
@@ -326,6 +336,106 @@ async def test_warmup_loads_the_embedder_in_the_background(index_file):
     assert len(made) == 1
 
 
+# --- Cloud Assurance rules -----------------------------------------------------------------------
+
+@pytest.fixture
+def rules_library(tmp_path) -> Path:
+    library = tmp_path / "rules-library"
+    import_plugin(plugin_zip(tmp_path / "plugin"), library)
+    return library
+
+
+@pytest.fixture
+def rules_server(index_file, embedder, rules_library):
+    return mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False, library=rules_library)
+
+
+async def test_list_assurance_rules_summarises_the_current_ruleset(rules_server):
+    data = payload(await call(rules_server, "list_assurance_rules"))
+    assert set(data) == {"language", "version", "imported_at", "rules", "reference_rules", "internal_api_entries", "limits"}
+    assert (data["language"], data["version"], data["internal_api_entries"], data["limits"]) == ("java", "9.9.9", 8, LIMITS)
+    assert [rule["id"] for rule in data["rules"]] == [f"JPD-00{n}" for n in range(1, 8)]
+    assert data["rules"][0] == {
+        "id": "JPD-001", "title": "Example JDBC usage", "standard": "IS-EXM-0001", "level": "ERROR",
+        "description": "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review.",
+        "applies_to": [], "checked": True, "patterns": {"classes": 2, "packages": 1},
+    }
+    assert data["rules"][1]["patterns"] == {"classes": 5, "method_regex": 3, "guard_regexes": 2}
+    assert data["rules"][4]["applies_to"] == ["IntegrationGateway"]
+    assert data["rules"][6]["patterns"] == {"internal_api": 8} and data["rules"][6]["checked"] is True
+    assert data["reference_rules"] == [{"id": "CPD-010", "title": "Example Gosu rule"}, {"id": "JPD-050", "title": "Caf\u00e9 reference rule"}]
+    assert payload(await call(rules_server, "list_assurance_rules", language="gosu")) == data
+    assert "unknown language 'kotlin'" in error_text(await call(rules_server, "list_assurance_rules", language="kotlin"))
+
+
+async def test_check_code_returns_findings_version_and_limits(rules_server):
+    code = "import com.example.jdbc.Driver;\nimport org.example.log.Logger;\nimport com.example.io.Disk;\n\nclass A {\n    Disk d = new Disk();\n}\n"
+    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver",
+            "message": "JDBC is not allowed"}
+    logger = {"rule_id": "JPD-005", "standard": None, "level": "WARNING", "line": 2, "match": "org.example.log.Logger",
+              "message": "Use the approved logger"}
+    disk = {"rule_id": "JPD-002", "standard": None, "level": "WARNING", "line": 6, "match": "com.example.io.Disk",
+            "message": "File system access is not allowed"}
+    data = payload(await call(rules_server, "check_code", code=code, language="java"))
+    assert data == {"ruleset_version": "9.9.9", "findings": [jdbc, logger, disk], "limits": LIMITS}
+    data = payload(await call(rules_server, "check_code", code=code, language="java", product="policy center", path="C:/app/src/test/java/A.java"))
+    assert data["findings"] == [jdbc]
+    gosu = payload(await call(rules_server, "check_code", code="uses com.example.internal.Thing\n", language="gosu"))
+    assert gosu["findings"] == [{"rule_id": "JPD-007", "standard": None, "level": "WARNING", "line": 1, "match": "com.example.internal.Thing",
+                                 "message": "Replace it with com.example.api.Thing", "replacement": "com.example.api.Thing"}]
+    assert "unknown language 'kotlin'" in error_text(await call(rules_server, "check_code", code=code, language="kotlin"))
+
+
+async def test_lookup_internal_api_finds_the_key_or_related_keys(rules_server):
+    async with Client(rules_server) as client:
+        async def lookup(symbol):
+            return payload(await client.call_tool("lookup_internal_api", {"symbol": symbol}))
+
+        assert await lookup("com.example.internal.Thing") == {
+            "ruleset_version": "9.9.9", "symbol": "com.example.internal.Thing",
+            "match": {"key": "com.example.internal.Thing", "replacement": "com.example.api.Thing", "level": "WARNING"},
+            "related": [], "truncated": False,
+        }
+        compute = {"key": "com.example.internal.Util.compute()", "replacement": None, "level": "WARNING"}
+        for symbol in ("com.example.internal.Util", "com.example.internal.Util.compute", "com.example.internal.Util.other()"):
+            data = await lookup(symbol)
+            assert (data["match"], data["related"], data["truncated"]) == (None, [compute], False), symbol
+        assert (await lookup("com.example.internal.G"))["related"] == [
+            {"key": "com.example.internal.Gone", "replacement": None, "level": "ERROR", "remove": True}]
+        assert (await lookup("com.example.nothing.Here"))["related"] == []
+        assert "symbol" in error_text(await client.call_tool("lookup_internal_api", {"symbol": "  "}))
+
+
+async def test_lookup_internal_api_caps_related_keys(tmp_path, index_file, embedder):
+    library = tmp_path / "big-library"
+    many = "".join(f"com.example.big.Box.call{n:02d}()=none\n" for n in range(25))
+    import_plugin(plugin_zip(tmp_path / "big", name_value=many + INTERNAL_API), library)
+    server = mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False, library=library)
+    data = payload(await call(server, "lookup_internal_api", symbol="com.example.big.Box"))
+    assert data["truncated"] is True
+    assert [item["key"] for item in data["related"]] == [f"com.example.big.Box.call{n:02d}()" for n in range(20)]
+
+
+async def test_rule_tools_ask_for_an_import_without_a_ruleset(tmp_path, index_file, embedder):
+    library = tmp_path / "empty-library"
+    server = mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False, library=library)
+    async with Client(server) as client:
+        for name, args in (("list_assurance_rules", {}), ("check_code", {"code": "class A {}", "language": "java"}),
+                           ("lookup_internal_api", {"symbol": "com.example.internal.Thing"})):
+            assert "gwdocs rules import <zip>" in error_text(await client.call_tool(name, args))
+    assert not library.exists()
+
+
+async def test_rule_tools_work_without_a_documentation_index(tmp_path, embedder, rules_library):
+    missing = tmp_path / "nothing" / "index.sqlite"
+    server = mcp_server.build_server(missing, embedder_factory=lambda: embedder, warmup=False, library=rules_library)
+    async with Client(server) as client:
+        assert payload(await client.call_tool("list_assurance_rules", {}))["version"] == "9.9.9"
+        assert payload(await client.call_tool("check_code", {"code": "class A {}", "language": "java"}))["findings"] == []
+        assert "gwdocs ingest" in error_text(await client.call_tool("list_documents", {}))
+    assert not missing.parent.exists()
+
+
 # --- stdio ---------------------------------------------------------------------------------------
 
 async def test_stdio_server_starts_without_heavy_imports(index_file, tmp_path):
@@ -344,7 +454,7 @@ async def test_stdio_server_starts_without_heavy_imports(index_file, tmp_path):
             ready = time.perf_counter() - started
             names = {tool.name for tool in (await client.list_tools()).tools}
             docs = payload(await client.call_tool("list_documents", {}))["documents"]
-    assert names == {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc"}
+    assert names == TOOLS
     assert [d["version_key"] for d in docs] == [KEY, OLD_KEY]
     imported = {line.rsplit("|", 1)[-1].strip().split(".")[0] for line in errlog_path.read_text(encoding="utf-8").splitlines()
                 if line.startswith("import time:")}
