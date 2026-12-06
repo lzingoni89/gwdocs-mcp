@@ -56,6 +56,28 @@ Ingestion runs on CPU: expect about 3 s per page; indexing about 2–3 chunks pe
 After upgrading gwdocs, run `gwdocs reindex` if search (or the MCP server) reports an older index format:
 it rebuilds the index from the library in place, reusing cached embeddings; no PDF is converted again.
 
+## Cloud Assurance rules
+
+Each release of the Guidewire Cloud Assurances IntelliJ plugin is imported as a versioned, data-only ruleset:
+
+```bash
+.venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-Java-<version>.zip"
+.venv/Scripts/gwdocs.exe rules list            # --json for details
+```
+
+The import reads the plugin's resource files (`plugin.xml`, inspection descriptions, message bundle,
+`nameValue.properties`, inspection profiles) and the string constants of a few class files (no bytecode is
+decompiled), and writes `library/rules/<language>/<version>/ruleset.json` plus a copy of the zip as
+`source.zip`: the rules (level, title, `message` and `messages` variants, patterns such as `classes`,
+`method_regex` and `guard_regexes`), the other rule names of the bundle as reference rules, the internal
+API map (`internal_api`: replacement and level per class or member) and the plugin's other lists as
+`settings` (allowed Camel logger and router, disallowed REST handler imports, mock packages and classes).
+Anything it could not find or recognise is listed as a warning.
+
+When Guidewire ships a new plugin release, import it the same way: the last imported ruleset of each
+language is the current one, and re-importing a version replaces it. Rulesets are licensed content, so they
+live in the gitignored library and the repository holds no rule data.
+
 ## Agent integration
 
 MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`):

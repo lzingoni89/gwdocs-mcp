@@ -41,6 +41,7 @@ from gwdocs.registry import (
     stale_versions,
     sync_library,
 )
+from gwdocs.rules import import_plugin, list_rulesets
 
 SNIPPET_CHARS = 300
 
@@ -422,6 +423,35 @@ def cmd_reingest_stale(args) -> int:
     return 1 if failures else 0
 
 
+def cmd_rules_import(args) -> int:
+    result = import_plugin(args.zip, _library(args))
+    ruleset = result["ruleset"]
+    for warning in ruleset["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(
+        f"{ruleset['language']}/{ruleset['version']}  {result['status']}  rules={len(ruleset['rules'])}"
+        f" reference_rules={len(ruleset['reference_rules'])} internal_api={len(ruleset['internal_api'])}"
+        f" warnings={len(ruleset['warnings'])}"
+    )
+    return 0
+
+
+def cmd_rules_list(args) -> int:
+    rulesets = list_rulesets(_library(args))
+    if args.json:
+        _print_json(rulesets)
+        return 0
+    if not rulesets:
+        print("no rulesets imported")
+        return 0
+    rows = [
+        [r["language"], r["version"], r["status"], r["imported_at"] or "-", r["rules"], r["reference_rules"], r["internal_api"], r["warnings"]]
+        for r in rulesets
+    ]
+    _table(rows, ["LANGUAGE", "VERSION", "STATUS", "IMPORTED", "RULES", "REFERENCE", "INTERNAL_API", "WARNINGS"])
+    return 0
+
+
 # --- parser --------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -494,6 +524,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("reingest-stale", cmd_reingest_stale, "Re-ingest stale versions from their source.pdf.")
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
+
+    rules_help = "Cloud Assurance rules: import a Cloud Assurances plugin release and list the imported rulesets."
+    p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
+    rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
+
+    def rules_command(name, func, help_text):
+        q = rules.add_parser(name, parents=[common], help=help_text, description=help_text)
+        q.set_defaults(func=func)
+        return q
+
+    q = rules_command("import", cmd_rules_import,
+                      "Import a Cloud Assurances plugin zip as the current ruleset of its language (re-importing a version replaces it).")
+    q.add_argument("zip", metavar="ZIP", help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip")
+    q = rules_command("list", cmd_rules_list, "List imported rulesets; the last imported one of each language is current.")
+    q.add_argument("--json", action="store_true", help="print JSON")
     return parser
 
 
