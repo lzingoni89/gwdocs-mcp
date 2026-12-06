@@ -7,3 +7,4 @@ spike/out/
 library/
 *.sqlite
 *.sqlite-*
+.venv-*/
