@@ -12,8 +12,9 @@ import uuid
 from pathlib import Path
 
 from gwdocs.index.embed import Embedder
+from gwdocs.index.paths import from_stored_path
 from gwdocs.index.retrieve import safe_join
-from gwdocs.index.schema import REINDEX_PENDING, check_format, delete_meta, transaction
+from gwdocs.index.schema import REINDEX_PENDING, SearchIndexError, check_format, delete_meta, transaction
 from gwdocs.index.store import index_version, remove_version, update_metadata, upgrade_index
 from gwdocs.index.versions import recompute_statuses
 
@@ -175,7 +176,8 @@ def scan_library(library_dir) -> list[Path]:
 def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, force: bool = False) -> dict:
     """Make the index match the library: drop versions whose directory is gone, then register every
     version directory, tagged from the product map first. Unchanged versions cost no embedding;
-    per-version failures are reported, while a malformed product map fails the whole sync up front.
+    per-version failures (unreadable files, database errors, an embedding model other than the index's)
+    are reported and the rest still sync, while a malformed product map fails the whole sync up front.
 
     `force` re-indexes every version and so also upgrades an index in an older format; without it such an
     index is refused (`IndexFormatError`)."""
@@ -187,14 +189,14 @@ def sync_library(conn: sqlite3.Connection, library_dir, embedder: Embedder, *, f
     report: dict[str, list] = {key: [] for key in ("indexed", "reindexed", "unchanged", "duplicate", "removed", "errors")}
     # Removing first lets a version that moved to a new key be indexed instead of flagged as duplicate.
     for row in conn.execute("SELECT version_key, path FROM documents ORDER BY version_key").fetchall():
-        if not (Path(row["path"]) / "manifest.json").is_file():
+        if not (from_stored_path(conn, row["path"]) / "manifest.json").is_file():
             remove_version(conn, row["version_key"])
             report["removed"].append(row["version_key"])
     for version_dir in scan_library(library_dir):
         try:
             apply_product_map(library_dir, version_dir, product_map)
             result = register_version(conn, version_dir, embedder, force=force)
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, sqlite3.Error, SearchIndexError) as exc:
             report["errors"].append({"path": str(version_dir), "error": f"{type(exc).__name__}: {exc}"})
             continue
         if result["status"] == "duplicate":

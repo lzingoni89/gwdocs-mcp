@@ -10,6 +10,7 @@ import sqlite_vec
 
 from gwdocs.index.chunking import chunk_blocks
 from gwdocs.index.embed import Embedder
+from gwdocs.index.paths import to_stored_path
 from gwdocs.index.schema import (
     INDEX_FORMAT,
     REINDEX_PENDING,
@@ -167,7 +168,7 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
             (
                 version_key, manifest["doc_id"], manifest["version_id"], name, manifest.get("release"),
                 manifest.get("revision"), manifest.get("source_sha256"), json.dumps(products), "superseded",
-                str(version_dir), manifest.get("ingested_at"), json.dumps(manifest, ensure_ascii=False),
+                to_stored_path(conn, version_dir), manifest.get("ingested_at"), json.dumps(manifest, ensure_ascii=False),
             ),
         )
         conn.executemany(
@@ -225,7 +226,7 @@ def update_metadata(conn: sqlite3.Connection, version_dir, manifest: dict) -> bo
         products = manifest["products"] if "products" in manifest else json.loads(row["products"])
         conn.execute(
             "UPDATE documents SET products = ?, path = ?, ingested_at = ?, manifest = ? WHERE version_key = ?",
-            (json.dumps(products), str(Path(version_dir).resolve()), manifest.get("ingested_at"),
+            (json.dumps(products), to_stored_path(conn, version_dir), manifest.get("ingested_at"),
              json.dumps(manifest, ensure_ascii=False), version_key),
         )
         recompute_statuses(conn, manifest["doc_id"])

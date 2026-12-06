@@ -3,6 +3,7 @@ import json
 import sqlite3
 from pathlib import Path, PureWindowsPath
 
+from gwdocs.index.paths import from_stored_path
 from gwdocs.index.versions import version_rank
 
 
@@ -119,7 +120,7 @@ def resolve_image(conn: sqlite3.Connection, version_key: str, image_rel_path: st
     row = conn.execute("SELECT path FROM documents WHERE version_key = ?", (version_key,)).fetchone()
     if row is None:
         raise KeyError(f"unknown document version: {version_key}")
-    path = safe_join(Path(row["path"]), image_rel_path)
+    path = safe_join(from_stored_path(conn, row["path"]), image_rel_path)
     if not path.is_file():
         raise FileNotFoundError(f"image not found: {image_rel_path}")
     return path

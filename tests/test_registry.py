@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 
-from gwdocs.index import IndexFormatError, list_documents, open_index, search
+from gwdocs.index import IndexFormatError, list_documents, open_index, resolve_image, search
 from gwdocs.index.store import upgrade_index
 from gwdocs.index.versions import release_key, version_rank
 from gwdocs.registry import (
@@ -402,3 +402,67 @@ def test_an_upgrade_finishes_once_every_indexed_version_is_reindexed(conn, root)
     report = sync_library(conn, root, embedder, force=True)
     assert report["errors"] and report["reindexed"] == [f"{DOC}/2024.11_2026-01-01"]
     assert search(conn, "billing plans", embedder)  # a folder that never was indexed does not block it
+
+
+def stored_path(conn, key: str) -> str:
+    return conn.execute("SELECT path FROM documents WHERE version_key = ?", (key,)).fetchone()[0]
+
+
+def test_version_path_is_stored_relative_to_the_index_directory(conn, root):
+    make_version(root, "2024.11")
+    register_version(conn, root / DOC / "2024.11_2026-01-01", FakeEmbedder())
+    assert stored_path(conn, f"{DOC}/2024.11_2026-01-01") == f"library/{DOC}/2024.11_2026-01-01"
+
+
+@pytest.mark.parametrize("foreign", [
+    "C:\\gw\\elsewhere\\library\\billing-guide\\2024.11_2026-01-01",
+    "/mnt/c/gw/elsewhere/library/billing-guide/2024.11_2026-01-01",
+])
+def test_sync_keeps_and_heals_versions_indexed_under_another_absolute_path(conn, root, foreign):
+    key = f"{DOC}/2024.11_2026-01-01"
+    embedder = FakeEmbedder()
+    make_version(root, "2024.11")
+    sync_library(conn, root, embedder)
+    conn.execute("UPDATE documents SET path = ? WHERE version_key = ?", (foreign, key))
+    calls = embedder.calls
+    report = sync_library(conn, root, embedder)
+    assert report["removed"] == [] and report["unchanged"] == [key] and report["errors"] == []
+    assert embedder.calls == calls
+    assert stored_path(conn, key) == f"library/{key}"
+
+
+def test_resolve_image_finds_a_version_indexed_under_another_absolute_path(conn, root):
+    key = f"{DOC}/2024.11_2026-01-01"
+    version_dir = make_version(root, "2024.11")
+    (version_dir / "images").mkdir()
+    (version_dir / "images" / "p1_1.png").write_bytes(b"png")
+    register_version(conn, version_dir, FakeEmbedder())
+    conn.execute("UPDATE documents SET path = ? WHERE version_key = ?", ("C:\\gw\\elsewhere\\library\\billing-guide\\2024.11_2026-01-01", key))
+    assert resolve_image(conn, key, "images/p1_1.png") == (version_dir / "images" / "p1_1.png").resolve()
+
+
+def test_sync_library_reports_a_model_mismatch_per_version_and_continues(conn, root):
+    old, new = f"{DOC}/2024.11_2026-01-01", f"{DOC}/2025.03_2026-01-01"
+    make_version(root, "2024.11")
+    sync_library(conn, root, FakeEmbedder())
+    added = make_version(root, "2025.03")
+    report = sync_library(conn, root, FakeEmbedder(model_id="another-model"))
+    assert report["unchanged"] == [old] and report["indexed"] == []
+    assert [e["path"] for e in report["errors"]] == [str(added)]
+    assert report["errors"][0]["error"].startswith("EmbeddingModelMismatch: ")
+    assert statuses(conn) == {old: "current"}
+    assert new not in statuses(conn)
+
+
+def test_sync_library_reports_a_database_error_per_version_and_continues(conn, root):
+    good = f"{DOC}/2024.11_2026-01-01"
+    make_version(root, "2024.11")
+    broken = make_version(root, "2025.03")
+    blocks = [json.loads(line) for line in (broken / "blocks.jsonl").read_text(encoding="utf-8").splitlines()]
+    blocks[1]["kind"] = None
+    (broken / "blocks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in blocks), encoding="utf-8")
+    report = sync_library(conn, root, FakeEmbedder())
+    assert report["indexed"] == [good]
+    assert [e["path"] for e in report["errors"]] == [str(broken)]
+    assert report["errors"][0]["error"].startswith("IntegrityError: ")
+    assert statuses(conn) == {good: "current"}
