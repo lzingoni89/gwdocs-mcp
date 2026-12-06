@@ -15,7 +15,7 @@ Order matters: fixes first, then the safety net (lockfile, lint, ranking regress
 - [x] T1 (S1) inline — store version paths relative to the index directory; resolve legacy/foreign absolute paths; sync heals them. Commit: bcb658d
 - [x] T2 (S2) inline — sync reports per-version index failures and keeps going. Commit: bcb658d
 - [x] T3 (S3) inline — `uv.lock` at the installed versions, upper bounds, `ruff` config and clean run. Commit: 650a0ba
-- [x] T4 (S4) inline — ranking regression test over the local eval queries (skipped without library data). Commit: (this commit)
+- [x] T4 (S4) inline — ranking regression test over the local eval queries (skipped without library data). Commit: 95132fe
 - [ ] T5 (S5) inline — upgrade docling and pymupdf after changelog review and sample-PDF comparison. Commit:
 - [ ] T6 (S6) inline — cross-encoder reranker trial measured with both evals; keep only if it helps. Commit:
 

@@ -78,8 +78,9 @@ Guidewire task. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling
 GWDOCS_SAMPLE_PDF="<path to a Guidewire PDF>" .venv/Scripts/python.exe -m pytest -q -m "not slow"
 ```
 
+Tests needing the licensed sample PDF skip when `GWDOCS_SAMPLE_PDF` is unset.
+
 `tests/test_search_regression.py` (marker `slow`) checks the ranking against the real library: every query in
 `library/eval_queries.json` (`[{"query", "expect", "max_rank"?}]`, gitignored) must find its expected section or
 text at rank 1. Run it after changing ranking code or upgrading a dependency:
 `.venv/Scripts/python.exe -m pytest -q tests/test_search_regression.py`. It skips when the file or the index is missing.
-Tests needing the licensed sample PDF skip when `GWDOCS_SAMPLE_PDF` is unset.
