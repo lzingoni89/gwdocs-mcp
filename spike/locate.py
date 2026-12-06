@@ -1,5 +1,6 @@
 """Spike: locate probe pages and summarize PDF structure."""
 import sys
+
 import pymupdf
 
 doc = pymupdf.open(sys.argv[1])

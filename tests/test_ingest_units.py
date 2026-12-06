@@ -1,7 +1,7 @@
 """Pure unit tests for the ingestion pipeline; none of these need the sample PDF."""
 from gwdocs.ingest.code import Span, detect_language, rebuild_code_text
 from gwdocs.ingest.images import RenderedImage, select_images
-from gwdocs.ingest.metadata import TocEntry, build_toc, parse_cover_text, parse_revision_date, slugify
+from gwdocs.ingest.metadata import build_toc, parse_cover_text, parse_revision_date, slugify
 from gwdocs.ingest.sections import SectionTracker, normalize_title
 
 COVER = (

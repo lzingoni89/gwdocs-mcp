@@ -4,15 +4,15 @@ version = "0.1.0"
 description = "Local knowledge base and MCP server for licensed Guidewire PDF documentation"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "docling>=2.50",
+    "docling>=2.50,<3",
     "mcp>=2.3,<3",
-    "pymupdf>=1.26",
-    "sentence-transformers>=5",
-    "sqlite-vec>=0.1.6",
+    "pymupdf>=1.26,<2",
+    "sentence-transformers>=5,<7",
+    "sqlite-vec>=0.1.6,<0.2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8,<10", "ruff>=0.6"]
 
 [project.scripts]
 gwdocs = "gwdocs.cli:main"
@@ -31,3 +31,15 @@ markers = [
     "sample_pdf: needs the licensed sample PDF (set GWDOCS_SAMPLE_PDF); skipped otherwise",
     "slow: loads the real embedding model (deselect with -m 'not slow')",
 ]
+
+[tool.ruff]
+line-length = 180
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# B905: zip() callers rely on equal lengths by construction; E741: short names in test comprehensions.
+ignore = ["B905", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"spike/*" = ["E402"]

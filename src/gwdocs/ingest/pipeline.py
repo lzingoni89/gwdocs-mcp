@@ -4,7 +4,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -14,10 +14,9 @@ from gwdocs.ingest.extract import Block, extract_blocks, make_converter, merge_p
 from gwdocs.ingest.images import select_images
 from gwdocs.ingest.metadata import build_toc, read_metadata
 from gwdocs.ingest.sections import SectionTracker, assign_section_paths, normalize_title
+from gwdocs.ingest.version import PIPELINE_VERSION, import_time
 from gwdocs.ingest.writer import write_version
 from gwdocs.registry import normalize_products
-
-from gwdocs.ingest.version import PIPELINE_VERSION, import_time
 
 # Full documents are converted in runs of this many pages to bound memory and report progress.
 RUN_PAGES = 20
@@ -120,7 +119,7 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None, products: lis
         previous = _previous_manifest(version_dir)
         # Re-ingesting the same PDF (e.g. from the kept source.pdf) keeps its original file name.
         same_pdf = previous.get("source_sha256") == meta.source_sha256
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(UTC).isoformat(timespec="seconds")
         manifest = {
             **meta.to_dict(),
             "source_file": previous.get("source_file") if same_pdf and previous.get("source_file") else meta.source_file,

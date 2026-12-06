@@ -29,9 +29,11 @@ The library and index are gitignored: they contain licensed content and can be r
 
 ```bash
 py -m pip install --user uv
-py -m uv venv --python 3.12 .venv
-py -m uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
+py -m uv sync --extra dev          # creates .venv with the exact versions pinned in uv.lock
 ```
+
+Dependencies are pinned in `uv.lock`. To move to newer versions, run `py -m uv lock --upgrade-package <name>`,
+re-run the tests and the search evaluation, and commit the lockfile. Lint with `.venv/Scripts/ruff.exe check`.
 
 ## Usage
 

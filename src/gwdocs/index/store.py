@@ -39,7 +39,7 @@ def _log(message: str) -> None:
 
 
 def section_id(version_key: str, path) -> str:
-    return hashlib.sha1(f"{version_key}\n{' > '.join(path)}".encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(f"{version_key}\n{' > '.join(path)}".encode()).hexdigest()[:16]
 
 
 def _sha256(text: str) -> str:
@@ -189,7 +189,7 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
         for chunk, chunk_vectors in zip(chunks, vectors):
             sid = sections[chunk.section_path]["id"]
             n = per_section[sid] = per_section.get(sid, -1) + 1
-            chunk_id = hashlib.sha1(f"{version_key}\n{sid}\n{n}".encode("utf-8")).hexdigest()[:16]
+            chunk_id = hashlib.sha1(f"{version_key}\n{sid}\n{n}".encode()).hexdigest()[:16]
             rowid = conn.execute(
                 "INSERT INTO chunks(chunk_id, version_key, section_id, page_start, page_end, kinds, text, text_sha256)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
