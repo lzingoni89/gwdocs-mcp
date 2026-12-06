@@ -17,7 +17,7 @@ Order matters: fixes first, then the safety net (lockfile, lint, ranking regress
 - [x] T3 (S3) inline — `uv.lock` at the installed versions, upper bounds, `ruff` config and clean run. Commit: 650a0ba
 - [x] T4 (S4) inline — ranking regression test over the local eval queries (skipped without library data). Commit: 95132fe
 - [x] T5 (S5) explore + worker + inline — docling 2.138.0 -> 2.156.0 in `uv.lock` after changelog review and sample-page comparison, `PIPELINE_VERSION` 2; pymupdf held at `<2`. Commit: 6b9f274
-- [x] T6 (S6) worker — cross-encoder reranker trial measured with both evals: not integrated (worse ranking, seconds per query on CPU); spike kept. Commit: (this commit)
+- [x] T6 (S6) worker — cross-encoder reranker trial measured with both evals: not integrated (worse ranking, seconds per query on CPU); spike kept. Commit: 06e215e
 
 ## Log
 - L1 (user, 2026-12-06): "qué podemos mejorar de este proyecto? ya sea actualización de alguna librería, correcciones o agregar nuevas funcionalidades"
