@@ -347,7 +347,7 @@ def test_stale_and_reingest_stale(library, converter, tmp_path, capsys):
     old = make_version(library, "2024.11", pipeline="0", sha=hashlib.sha256(pdf.read_bytes()).hexdigest())
     shutil.copyfile(pdf, old / "source.pdf")
     make_version(library, "2023.10", pipeline=None)
-    make_version(library, "2025.03")  # current pipeline: not stale
+    make_version(library, "2025.03", pipeline=cli.pipeline_version())  # current pipeline: not stale
 
     code, out, _ = run(capsys, "stale")
     assert code == 0

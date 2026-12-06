@@ -2,7 +2,7 @@
 
 # Bump whenever a change to the ingestion code alters its output, so `registry.stale_versions` can
 # list the versions to re-ingest from their `source.pdf`.
-PIPELINE_VERSION = "1"
+PIPELINE_VERSION = "2"
 
 
 def import_time(previous: dict, source_sha256: str, now: str) -> str:
