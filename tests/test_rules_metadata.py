@@ -288,3 +288,12 @@ def test_a_declared_codec_that_rejects_the_error_handler_is_one_error(schemas_di
 def test_a_doctype_without_entities_is_validated_normally(schemas_dir):
     assert validate_metadata(schemas_dir, '<!DOCTYPE entity>\n<entity name="ok"/>', "entity") == {
         "schema": "datamodel.xsd", "valid": True, "errors": []}
+
+
+@pytest.mark.parametrize("encoding", ["idna", "undefined", "utf-8", "ascii"])
+def test_an_unpaired_surrogate_is_an_error_and_never_raises(schemas_dir, encoding):
+    content = f'<?xml version="1.0" encoding="{encoding}"?><entity name="\ud800"/>'
+
+    result = validate_metadata(schemas_dir, content, "entity")
+
+    assert result["valid"] is False and len(result["errors"]) == 1 and result["errors"][0]["line"] == 1
