@@ -64,14 +64,21 @@ def _reference(url: str) -> Path | None:
         return None
 
 
-def _stamp(reference: Path, directory: Path) -> tuple[str, str, str] | None:
-    """`(reference, file it resolves to, sha256 of its content)` when that file sits directly in `directory`, else None."""
+def _target(reference: Path, directory: Path) -> Path | None:
+    """The file `reference` resolves to when it sits directly in `directory`, else None."""
     try:
         target = reference.resolve()
-        if target.parent != directory:
-            return None
-        return (str(reference), str(target), hashlib.sha256(target.read_bytes()).hexdigest())
     except (OSError, ValueError):
+        return None
+    return target if target.parent == directory else None
+
+
+def _stamp(reference: Path, directory: Path) -> tuple[str, str, str] | None:
+    """`(reference, file it resolves to, sha256 of its content)` of a readable file directly in `directory`, else None."""
+    target = _target(reference, directory)
+    try:
+        return (str(reference), str(target), hashlib.sha256(target.read_bytes()).hexdigest()) if target else None
+    except OSError:
         return None
 
 
@@ -84,12 +91,14 @@ def _compile(path: Path, directory: Path) -> tuple[object, tuple]:
     class Confined(etree.Resolver):
         def resolve(self, url, public_id, context):
             reference = _reference(url)
-            stamp = _stamp(reference, directory) if reference else None
-            if stamp is None:
+            target = _target(reference, directory) if reference else None
+            if target is None:
                 refused.append(url)
                 return self.resolve_empty(context)
-            stamps[stamp[0]] = stamp
-            return self.resolve_filename(stamp[1], context)
+            stamp = _stamp(reference, directory)
+            if stamp:
+                stamps[stamp[0]] = stamp
+            return self.resolve_filename(str(target), context)
 
     parser = _parser()
     parser.resolvers.add(Confined())

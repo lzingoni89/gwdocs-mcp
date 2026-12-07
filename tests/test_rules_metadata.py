@@ -556,3 +556,24 @@ def test_a_cached_include_does_not_follow_a_retargeted_junction(schemas_dir):
 
     #Then
     assert str(raised.value).endswith("/alias/typecode.xsd, outside the imported schemas")
+
+
+def test_a_removed_included_schema_keeps_the_load_error_and_can_be_restored(schemas_dir):
+    #Given
+    included = schemas_dir / "typecode.xsd"
+    text = included.read_text(encoding="utf-8")
+    expected = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+    included.unlink()
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+    included.write_text(text, encoding="utf-8")
+    restored = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    message = str(raised.value)
+    assert message.startswith("cannot compile the metadata schema typelists.xsd: "
+                              "Element '{http://www.w3.org/2001/XMLSchema}include': Failed to load the document ")
+    assert message.endswith("/typecode.xsd' for inclusion., line 2")
+    assert restored == expected == {"schema": "typelists.xsd", "valid": True, "errors": []}
