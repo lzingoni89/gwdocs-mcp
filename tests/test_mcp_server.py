@@ -13,7 +13,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_rules_import import INTERNAL_API, plugin_zip
-from test_rules_studio_import import studio_dir
+from test_rules_studio_import import EXPECTED_GOSU_ERRORS, studio_dir
 
 from gwdocs import mcp_server
 from gwdocs.index import open_index
@@ -82,7 +82,7 @@ def make_version(library: Path, release: str) -> Path:
 
 KEY = f"{DOC}/2024.11_2026-01-01"
 OLD_KEY = f"{DOC}/2023.10_2026-01-01"
-RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api", "get_gosu_conventions"}
+RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api", "get_gosu_conventions", "lookup_gosu_error"}
 TOOLS = {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc", *RULE_TOOLS}
 
 
@@ -534,6 +534,66 @@ async def test_studio_tools_ask_for_an_import_without_a_ruleset(tmp_path, index_
     assert not empty.exists()
     async with Client(rules_server_of(rules_library, index_file, embedder)) as client:
         assert "gwdocs rules import <application directory>" in error_text(await client.call_tool("get_gosu_conventions", {}))
+
+
+async def test_lookup_gosu_error_is_described_and_named_in_the_instructions(server):
+    async with Client(server) as client:
+        assert "lookup_gosu_error" in client.instructions
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    tool = tools["lookup_gosu_error"]
+    assert tool.input_schema["required"] == ["text"] and set(tool.input_schema["properties"]) == {"text", "limit"}
+    assert tool.input_schema["properties"]["limit"]["default"] == 10
+    assert all(tool.input_schema["properties"][name].get("description") for name in ("text", "limit"))
+    assert "compile" in tool.description and "build" in tool.description and "Studio" in tool.description
+
+
+async def test_lookup_gosu_error_finds_the_catalog_entries_of_a_key_or_a_message(studio_library, index_file, embedder):
+    assert current_ruleset(studio_library, "studio")["gosu_errors"] == EXPECTED_GOSU_ERRORS
+    server = rules_server_of(studio_library, index_file, embedder)
+    async with Client(server) as client:
+        async def lookup(**arguments):
+            return payload(await client.call_tool("lookup_gosu_error", arguments))
+
+        assert await lookup(text="MSG_EX_ARGUMENTS") == {
+            "version": "7.7.7", "text": "MSG_EX_ARGUMENTS",
+            "matches": [{"key": "MSG_EX_ARGUMENTS", "message": "Expected {0} example arguments but found {1}"}], "truncated": False,
+        }
+        assert [m["key"] for m in (await lookup(text="Foo.gs:12: error: Cannot use 'x' as an example value"))["matches"]] == ["MSG_EX_QUOTED"]
+        limited = await lookup(text="example symbol arguments example", limit=1)
+        assert [m["key"] for m in limited["matches"]] == ["MSG_EX_UNKNOWN_SYMBOL"] and limited["truncated"] is True
+        assert "text" in error_text(await client.call_tool("lookup_gosu_error", {"text": "  "}))
+
+
+@pytest.fixture
+def old_studio_library(studio_library) -> Path:
+    """A Studio ruleset imported before `gosu_errors` existed."""
+    path = studio_library / "rules" / "studio" / "7.7.7" / "ruleset.json"
+    ruleset = json.loads(path.read_text(encoding="utf-8"))
+    del ruleset["gosu_errors"]
+    path.write_text(json.dumps(ruleset), encoding="utf-8")
+    return studio_library
+
+
+async def test_lookup_gosu_error_asks_to_import_the_application_again_for_an_older_studio_ruleset(old_studio_library, index_file, embedder):
+    text = error_text(await call(rules_server_of(old_studio_library, index_file, embedder), "lookup_gosu_error", text="MSG_EX_ARGUMENTS"))
+    assert "7.7.7" in text and "again" in text and "gwdocs rules import <application directory>" in text
+
+
+async def test_an_older_studio_ruleset_still_serves_the_conventions_and_the_checks(old_studio_library, index_file, embedder):
+    server = rules_server_of(old_studio_library, index_file, embedder)
+    async with Client(server) as client:
+        conventions = payload(await client.call_tool("get_gosu_conventions", {}))
+        checked = payload(await client.call_tool("check_code", {"code": STUDIO_GOSU, "language": "gosu"}))
+    assert conventions["version"] == "7.7.7" and conventions["conventions"]["live_templates"][0]["name"] == "exif"
+    assert checked["studio_version"] == "7.7.7" and checked["findings"] == [THING, NEW_DATE]
+
+
+async def test_lookup_gosu_error_without_a_studio_ruleset_asks_for_the_import(tmp_path, index_file, embedder, rules_library):
+    empty = tmp_path / "empty-library"
+    for library in (empty, rules_library):
+        text = error_text(await call(rules_server_of(library, index_file, embedder), "lookup_gosu_error", text="MSG_EX_ARGUMENTS"))
+        assert text == f"Error executing tool lookup_gosu_error: {mcp_server.MISSING_STUDIO_RULESET.format(library=library)}"
+    assert not empty.exists()
 
 
 # --- stdio ---------------------------------------------------------------------------------------

@@ -169,7 +169,8 @@ def import_studio(directory, library, *, now: str | None = None) -> dict:
     ruleset = {
         "schema": RULESET_SCHEMA, "plugin_id": STUDIO_PLUGIN_ID, "language": STUDIO_LANGUAGE, "version": parsed["version"],
         "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "sources": sources, "rules": parsed["rules"],
-        "reference_rules": [], "internal_api": {}, "settings": {}, "conventions": parsed["conventions"], "warnings": parsed["warnings"],
+        "reference_rules": [], "internal_api": {}, "settings": {}, "conventions": parsed["conventions"],
+        "gosu_errors": parsed["gosu_errors"], "warnings": parsed["warnings"],
     }
     status = "reimported" if target.exists() else "imported"
     _write_dir(target, {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")})

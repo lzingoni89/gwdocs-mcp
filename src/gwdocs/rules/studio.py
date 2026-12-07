@@ -2,8 +2,9 @@
 
 The inspections of the Guidewire Inspections (`ij-studio-extras`), Guidewire Studio (`ij-studio`) and OS Gosu
 (`ij-gosu`) plugins become rules; the Gosu and Java code style, live templates, file templates and formatter
-samples become `conventions`. Only resource files and the string constants of class files are read; every jar
-is opened in place and nothing is extracted, so entry names never become file system paths.
+samples become `conventions`; the default-locale Gosu compiler messages of the OS Gosu plugin become `gosu_errors`.
+Only resource files and the string constants of class files are read; every jar is opened in place and nothing is
+extracted, so entry names never become file system paths.
 """
 import hashlib
 import re
@@ -22,6 +23,8 @@ CODE_STYLE_JAR = "gradle-plugins/ij-studio-gradle-plugins.jar"
 CODE_STYLE_FILE = "idea/codeStyles/Project.xml"
 ID_CLASS_SUFFIX = "InspectionID"
 IMPORT_LAYOUT = "IMPORT_LAYOUT_TABLE"
+GOSU_ERRORS_FILE = "GosuErrorMessages.properties"
+MISSING_GOSU_ERRORS = f"Gosu compiler messages ({GOSU_ERRORS_FILE}) not found"
 
 # The text check of a rule, by the simple name of its implementation class without `Inspection`.
 CHECKS = {
@@ -320,8 +323,17 @@ def _conventions(gosu: _Plugin | None, style: _Jar | None, warnings: list[str]) 
     return conventions
 
 
+def _gosu_errors(gosu: _Plugin, warnings: list[str]) -> dict[str, str]:
+    """`{key: message}` of the default-locale compiler messages, found by file name in any directory of the plugin jars."""
+    entries = sorted(entry for entry in gosu.files if PurePosixPath(entry).name == GOSU_ERRORS_FILE)
+    if not entries:
+        warnings.append(MISSING_GOSU_ERRORS)
+        return {}
+    return {key: value for key, value in read_properties(gosu.text(entries[0])) if key is not None}
+
+
 def parse_studio(directory, label: str | None = None) -> dict:
-    """`{version, rules, conventions, sources, warnings}` from a Studio application, `studio/` or plugins directory;
+    """`{version, rules, conventions, gosu_errors, sources, warnings}` from a Studio application, `studio/` or plugins directory;
     `sources` maps each jar read (relative to the plugins directory) to its sha256. Raises RulesError for a directory
     without the Guidewire Inspections plugin."""
     directory = Path(directory)
@@ -363,8 +375,10 @@ def parse_studio(directory, label: str | None = None) -> dict:
         else:
             warnings.append(f"code style ({CODE_STYLE_JAR}) not found")
         conventions = _conventions(loaded.get(GOSU_PLUGIN), style, warnings)
+        gosu_errors = _gosu_errors(loaded[GOSU_PLUGIN], warnings) if GOSU_PLUGIN in loaded else {}
         sources = {jar.name: jar.sha256 for jar in opened}
     finally:
         for jar in opened:
             jar.close()
-    return {"version": version, "rules": rules, "conventions": conventions, "sources": sources, "warnings": warnings}
+    return {"version": version, "rules": rules, "conventions": conventions, "gosu_errors": gosu_errors, "sources": sources,
+            "warnings": warnings}

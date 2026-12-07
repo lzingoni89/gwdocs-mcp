@@ -44,6 +44,7 @@ from gwdocs.rules import (  # noqa: E402
     RulesError,
     check_all,
     current_ruleset,
+    lookup_gosu_error,
     lookup_internal_api,
     rules_summary,
     ruleset_language,
@@ -56,6 +57,7 @@ SERVER_NAME = "gwdocs"
 HIT_TEXT_CHARS = 1200
 DEFAULT_LIMIT = 8
 MAX_LIMIT = 20
+GOSU_ERROR_LIMIT, MAX_GOSU_ERROR_LIMIT = 10, 50
 DEFAULT_SECTION_CHARS = 20000
 MIN_SECTION_CHARS, MAX_SECTION_CHARS = 500, 100_000
 MAX_TOC_DEPTH = 10
@@ -76,7 +78,8 @@ before writing Gosu, also call get_gosu_conventions once and follow its Guidewir
 templates and file templates. After writing the code, call check_code and fix its findings (lookup_internal_api \
 gives replacements for internal APIs) before presenting it. check_code is a text check of imports and qualified \
 names, not the Cloud Assurances plugin itself; on Gosu it also reports Guidewire Studio inspection ids (XT-...) \
-from text patterns without type information.\
+from text patterns without type information. To interpret a Gosu compile error from Studio or the build, call \
+lookup_gosu_error with its message or key.\
 """
 
 MISSING_INDEX = (
@@ -99,6 +102,11 @@ MISSING_GOSU_RULESET = (
 MISSING_STUDIO_RULESET = (
     "No Guidewire Studio ruleset has been imported into {library}. Ask the user to import the Guidewire Studio "
     "inspections and conventions of an InsuranceSuite application with `gwdocs rules import <application directory>`."
+)
+
+OLD_STUDIO_RULESET = (
+    "The Guidewire Studio ruleset {version} in {library} was imported before the Gosu compiler messages were added. Ask "
+    "the user to import the application directory again with `gwdocs rules import <application directory>`."
 )
 
 
@@ -398,11 +406,23 @@ class RulesService:
         except RulesError as exc:
             raise ToolError(str(exc)) from None
 
-    def gosu_conventions(self) -> dict:
+    def _studio(self) -> dict:
         studio = self._read("studio", "Guidewire Studio")
         if studio is None:
             raise ToolError(MISSING_STUDIO_RULESET.format(library=self.library))
+        return studio
+
+    def gosu_conventions(self) -> dict:
+        studio = self._studio()
         return {"version": studio.get("version"), "conventions": studio.get("conventions") or {}}
+
+    def lookup_gosu_error(self, text: str, limit: int = GOSU_ERROR_LIMIT) -> dict:
+        if not text or not text.strip():
+            raise ToolError("text must not be empty")
+        studio = self._studio()
+        if "gosu_errors" not in studio:
+            raise ToolError(OLD_STUDIO_RULESET.format(version=studio.get("version"), library=self.library))
+        return lookup_gosu_error(studio, text, max(1, min(int(limit), MAX_GOSU_ERROR_LIMIT)))
 
     def lookup_internal_api(self, symbol: str) -> dict:
         if not symbol or not symbol.strip():
@@ -558,6 +578,22 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         formatter samples. Call it once before writing Gosu and follow it.
         """
         return _json(rules.gosu_conventions())
+
+    @server.tool(annotations=read_only)
+    def lookup_gosu_error(
+        text: Annotated[str, Field(description="A Gosu compiler message as Studio or the build prints it (the file and line "
+                                               "prefix may stay), or a message key of the catalog.")],
+        limit: Annotated[int, Field(description=f"Maximum catalog entries to return (1-{MAX_GOSU_ERROR_LIMIT}).")] = GOSU_ERROR_LIMIT,
+    ) -> TextContent:
+        """Find the Gosu compiler message catalog entries of the current Guidewire Studio ruleset for a key or a printed
+        compiler message. Use it when a Gosu compile error from Studio or the build needs interpreting: the key names
+        the error and the template shows which parts of the message are the arguments.
+
+        Returns `version`, `text`, `matches` ({key, message}: the exact key, then the templates the message matches with
+        each `{n}` standing for any text, longest first; only when none match, the templates sharing the most words) and
+        `truncated` when more entries matched than `limit`.
+        """
+        return _json(rules.lookup_gosu_error(text, limit))
 
     return server
 

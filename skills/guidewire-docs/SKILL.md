@@ -28,6 +28,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 | `check_code` | Check generated Java or Gosu (`language`, optional `product` such as `IntegrationGateway`, optional `path`) against the rules; returns findings with line, level, message and replacement. On Gosu it also reports Studio inspection findings (ids such as `XT-026`) and `studio_version`. |
 | `lookup_internal_api` | Replacement, level or removal for a Guidewire internal class or member (`com.guidewire.x.Util`, `...Util.method()`). |
 | `get_gosu_conventions` | Gosu conventions of the imported Guidewire Studio plugins: code style (options, indent, import layout), live templates, file templates, formatter samples. Call once before writing Gosu. |
+| `lookup_gosu_error` | Interpret a Gosu compile error from Studio or the build: pass the printed message (the `File.gs:12: error:` prefix may stay) or its key; returns the matching entries `{key, message}` of the Gosu compiler message catalog, where `{n}` marks the arguments. |
 
 ## Workflow
 

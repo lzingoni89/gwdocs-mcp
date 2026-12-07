@@ -22,6 +22,7 @@ from gwdocs.rules import (
     check_code,
     import_plugin,
     import_studio,
+    lookup_gosu_error,
     studio_findings,
     studio_rule_checked,
     studio_summary,
@@ -437,3 +438,72 @@ def test_rules_check_help_names_the_studio_checks(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
     assert "Check a Java or Gosu file" in out and "Studio" in out
+
+
+# --- Gosu compiler messages ------------------------------------------------------------------------
+
+CATALOG = {
+    "EX_CODE_7": "Example code seven",
+    "EX_PREFIXED": "ex_code{0}",
+    "MSG_EX_UNKNOWN_SYMBOL": "Example symbol {0} is not known",
+    "MSG_EX_UNKNOWN": "Example {0} is not known",
+    "MSG_EX_ARGUMENTS": "Expected {0} example arguments but found {1,number,integer}",
+    "MSG_EX_QUOTED": "Cannot use ''{0}'' as an example value",
+    "MSG_EX_CALL": "Example.call() needs {0}",
+    "MSG_EX_TWELVE": "Twelve {0} x",
+    "MSG_EX_ELEVEN": "Eleven {0}.",
+    "MSG_EX_SHORT": "Late {0}",
+}
+ERRORS = {**STUDIO, "gosu_errors": CATALOG}
+
+
+def keys(text: str, **options) -> list[str]:
+    return [match["key"] for match in lookup_gosu_error(ERRORS, text, **options)["matches"]]
+
+
+def test_lookup_gosu_error_returns_the_version_text_matches_and_truncated():
+    assert lookup_gosu_error(ERRORS, "EX_CODE_7") == {
+        "version": "7.7.7", "text": "EX_CODE_7",
+        "matches": [{"key": "EX_CODE_7", "message": "Example code seven"}, {"key": "EX_PREFIXED", "message": "ex_code{0}"}],
+        "truncated": False,
+    }
+
+
+def test_lookup_gosu_error_puts_the_exact_key_first():
+    assert keys("  EX_CODE_7 ") == ["EX_CODE_7", "EX_PREFIXED"]
+    assert keys("MSG_EX_SHORT") == ["MSG_EX_SHORT"]
+
+
+def test_lookup_gosu_error_matches_templates_with_placeholders_longest_first():
+    assert keys("Example symbol fooBar is not known") == ["MSG_EX_UNKNOWN_SYMBOL", "MSG_EX_UNKNOWN"]
+    assert keys("  EXAMPLE SYMBOL fooBar IS NOT KNOWN \n") == ["MSG_EX_UNKNOWN_SYMBOL", "MSG_EX_UNKNOWN"]
+    assert keys("Expected 2 example arguments but found 3") == ["MSG_EX_ARGUMENTS"]
+    assert keys("Cannot use 'x' as an example value") == ["MSG_EX_QUOTED"]
+    assert keys("Example.call() needs y") == ["MSG_EX_CALL"]
+    assert keys("Examplexcall() needs y") == []
+    assert keys("Late thing") == ["MSG_EX_SHORT"]
+
+
+def test_lookup_gosu_error_accepts_a_message_inside_build_output_only_for_templates_of_twelve_characters():
+    assert keys("Foo.gs:12: error: Example symbol fooBar is not known") == ["MSG_EX_UNKNOWN_SYMBOL", "MSG_EX_UNKNOWN"]
+    assert keys("Foo.gs:1: error: Twelve abc x") == ["MSG_EX_TWELVE"]
+    assert keys("Foo.gs:1: error: Eleven abc.") == []
+    assert keys("Foo.gs:3: error: Late thing") == []
+
+
+def test_lookup_gosu_error_falls_back_to_shared_words_only_without_a_key_or_template_match():
+    assert keys("this symbol was never known anywhere") == ["MSG_EX_UNKNOWN_SYMBOL"]
+    assert keys("example symbol known arguments") == ["MSG_EX_UNKNOWN_SYMBOL", "MSG_EX_UNKNOWN", "MSG_EX_ARGUMENTS"]
+    assert keys("Cannot use 'example arguments' as an example value") == ["MSG_EX_QUOTED"]
+
+
+def test_lookup_gosu_error_ignores_placeholders_and_needs_two_shared_words():
+    assert keys("number integer") == []
+    assert keys("nothing in common here") == []
+    assert lookup_gosu_error(ERRORS, "symbol only")["matches"] == []
+
+
+def test_lookup_gosu_error_marks_truncated_beyond_the_limit():
+    data = lookup_gosu_error(ERRORS, "Example symbol fooBar is not known", limit=1)
+    assert (data["matches"], data["truncated"]) == ([{"key": "MSG_EX_UNKNOWN_SYMBOL", "message": "Example symbol {0} is not known"}], True)
+    assert lookup_gosu_error(ERRORS, "Example symbol fooBar is not known", limit=2)["truncated"] is False

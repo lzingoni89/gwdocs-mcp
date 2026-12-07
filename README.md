@@ -114,6 +114,9 @@ Inspections plugin) without copying the jars; `sources` lists each jar read with
   method names read from their class files (`patterns`).
 - `conventions`: the Gosu and Java code style of `Project.xml` (`options`, `indent`, `import_layout`), the Gosu
   live templates (`name`, `description`, `text`, `variables`), the file templates and the formatter samples.
+- `gosu_errors`: the Gosu compiler message catalog (`{key: message}`) of the default-locale
+  `GosuErrorMessages.properties` found in the OS Gosu jars; the translated variants are not read. A missing file is
+  a warning and an empty map.
 
 `rules list` shows the `studio` ruleset beside the Cloud Assurance one.
 
@@ -160,10 +163,16 @@ MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`
 ```
 
 Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`, and for the Cloud
-Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api` and
-`get_gosu_conventions` (they read the rulesets of `GWDOCS_HOME` and work without a documentation index).
-`list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each inspection with whether it
-is `checked`); `get_gosu_conventions` returns the `version` and `conventions` of the current Studio ruleset.
+Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api`,
+`get_gosu_conventions` and `lookup_gosu_error` (they read the rulesets of `GWDOCS_HOME` and work without a
+documentation index). `list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each
+inspection with whether it is `checked`); `get_gosu_conventions` returns the `version` and `conventions` of the
+current Studio ruleset. `lookup_gosu_error(text, limit=10)` interprets a Gosu compile error: `text` is a message key
+or the message as Studio or the build prints it (a `Foo.gs:12: error: ` prefix may stay), and the result
+`{version, text, matches: [{key, message}], truncated}` lists the exact key, then the catalog templates the message
+matches with each `{n}` standing for any text (longest first; a template of 12 characters or more may also appear
+inside the text), and only when none of those match, the templates sharing the most words (at least two) with it. A
+Studio ruleset imported before the catalog existed asks for `gwdocs rules import <application directory>` again.
 Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
 Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code (and
 `get_gosu_conventions` once before writing Gosu), then runs `check_code` and fixes the findings (with

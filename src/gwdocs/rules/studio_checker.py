@@ -1,4 +1,5 @@
-"""Check Gosu source text against the Guidewire Studio inspections, and merge those findings with the Cloud Assurance ones.
+"""Check Gosu source text against the Guidewire Studio inspections, and merge those findings with the Cloud Assurance ones;
+look up the Gosu compiler messages of the Studio ruleset.
 
 Ten inspections are reimplemented as text patterns over the source with comments and string contents blanked.
 Each takes its class and method names from the `patterns` the importer read from the inspection's class files;
@@ -42,6 +43,12 @@ _EMPTY_CALL = re.compile(r"\s*\)")
 _BLOCK = re.compile(rf"(?<![\w$]){NEW_BUNDLE_BLOCK}\s*\(", re.IGNORECASE)
 _NUMBER = re.compile(r"[+-]?\s*(?:0[xX][0-9a-fA-F_]+|(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)[A-Za-z]*")
 _STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
+
+GOSU_ERROR_LIMIT = 10
+CONTAINED_TEMPLATE_MIN = 12
+SHARED_WORDS_MIN = 2
+_PLACEHOLDER = re.compile(r"\{\s*\d+\s*(?:,[^{}]*)?\}")
+_WORD = re.compile(r"[^\W\d_]{3,}")
 
 
 class _Text:
@@ -267,6 +274,55 @@ def studio_summary(ruleset: dict) -> dict:
         "checked": studio_rule_checked(rule),
     } for rule in ruleset.get("rules", [])]
     return {"version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules}
+
+
+def _template_regex(template: str) -> re.Pattern:
+    """The template with each `{n}` (or `{n,format}`) standing for any text on a line and `''` read as `'`."""
+    parts = _PLACEHOLDER.split(template.strip())
+    return re.compile(".*?".join(re.escape(part.replace("''", "'")) for part in parts), re.IGNORECASE)
+
+
+def _template_matches(template: str, text: str) -> bool:
+    pattern = _template_regex(template)
+    return bool(pattern.fullmatch(text) or (len(template) >= CONTAINED_TEMPLATE_MIN and pattern.search(text)))
+
+
+def _words(text: str) -> set[str]:
+    return {word.casefold() for word in _WORD.findall(_PLACEHOLDER.sub(" ", text))}
+
+
+def _shared_words(catalog: dict[str, str], text: str) -> list[str]:
+    """Keys of the templates sharing at least two words with `text`, most shared first, then fewest template words."""
+    wanted = _words(text)
+    scored = []
+    for key, message in catalog.items():
+        own = _words(message)
+        shared = len(wanted & own)
+        if shared >= SHARED_WORDS_MIN:
+            scored.append((-shared, len(own), key))
+    return [key for *_, key in sorted(scored)]
+
+
+def lookup_gosu_error(ruleset: dict, text: str, limit: int = GOSU_ERROR_LIMIT) -> dict:
+    """The Gosu compiler messages of the Studio `ruleset` for a key or a printed compiler message.
+
+    Returns `{version, text, matches: [{key, message}], truncated}`: the exact key, then the templates matching the whole
+    `text` with each `{n}` standing for any text (or contained in it, for templates of 12 characters or more), longest
+    first; only when none matched, the templates sharing the most words of 3+ letters (at least two) with `text`.
+    """
+    catalog = ruleset.get("gosu_errors") or {}
+    wanted = text.strip()
+    found = [wanted] if wanted in catalog else []
+    if wanted:
+        templates = [key for key, message in catalog.items() if key not in found and _template_matches(message, wanted)]
+        found += sorted(templates, key=lambda key: (-len(catalog[key]), key))
+        if not found:
+            found = _shared_words(catalog, wanted)
+    limit = max(1, int(limit))
+    return {
+        "version": ruleset.get("version"), "text": text,
+        "matches": [{"key": key, "message": catalog[key]} for key in found[:limit]], "truncated": len(found) > limit,
+    }
 
 
 def check_all(ruleset: dict | None, studio: dict | None, code: str, language: str, product: str | None = None,

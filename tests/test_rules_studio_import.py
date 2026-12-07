@@ -107,6 +107,16 @@ CODE_STYLE = """\
 </component>
 """
 
+GOSU_ERRORS_ENTRY = "gw/gosu/ij/messages/GosuErrorMessages.properties"
+GOSU_ERRORS = """\
+# Example compiler messages
+! another comment line
+MSG_EX_UNKNOWN_SYMBOL = Example symbol {0} is not known
+MSG_EX_ARGUMENTS=Expected {0} example arguments but found {1}
+MSG_EX_QUOTED=Cannot use ''{0}'' as an example \\
+  value
+"""
+
 ENHANCEMENT_TEMPLATE = "enhancement ${NAME} : ${ENHANCED_CLASS} {\n\n}\n"
 SPACING_SAMPLE = "class Example {\n  var _x : int\n}\n"
 
@@ -119,9 +129,11 @@ def jar(entries: dict[str, bytes | str]) -> bytes:
     return buffer.getvalue()
 
 
-def studio_dir(root: Path, *, omit: tuple[str, ...] = ()) -> Path:
-    """An application directory with `studio/plugins/...`; `omit` drops plugin directories."""
+def studio_dir(root: Path, *, omit: tuple[str, ...] = (), gosu_errors: str | None = GOSU_ERRORS_ENTRY) -> Path:
+    """An application directory with `studio/plugins/...`; `omit` drops plugin directories and `gosu_errors` is the
+    entry of the compiler messages in the OS Gosu resources jar (None: no such file)."""
     plugins = root / "studio" / "plugins"
+    messages = {gosu_errors: GOSU_ERRORS} if gosu_errors else {}
     files = {
         f"ij-studio-extras/lib/ij-studio-extras-{VERSION}.jar": jar({
             "META-INF/plugin.xml": EXTRAS_XML,
@@ -143,6 +155,8 @@ def studio_dir(root: Path, *, omit: tuple[str, ...] = ()) -> Path:
             "inspectionDescriptions/GosuRedundantExplicitType.html": "<html><body>Reports a redundant type.</body></html>",
             "fileTemplates/internal/GosuEnhancement.gsx.ft": ENHANCEMENT_TEMPLATE,
             "gw/gosu/ij/psi/formatter/samples/SpacingSample.txt": SPACING_SAMPLE,
+            **messages,
+            "gw/gosu/ij/messages/GosuErrorMessages_xx.properties": "MSG_EX_UNKNOWN_SYMBOL=other language {0}\nMSG_EX_ONLY_XX=other\n",
         }),
         f"ij-studio/lib/ij-studio-{VERSION}.jar": jar({"META-INF/plugin.xml": f"<idea-plugin><name>Example Studio</name><version>{VERSION}</version></idea-plugin>"}),
         "gradle-plugins/ij-studio-gradle-plugins.jar": jar({"idea/codeStyles/Project.xml": CODE_STYLE}),
@@ -302,6 +316,35 @@ def test_rules_list_shows_the_studio_ruleset_beside_the_cloud_assurance_one(libr
     assert (code, err) == (0, "") and len(lines) == 3
     assert lines[1].split()[:3] == ["java", "9.9.9", "current"] and lines[1].split()[4:] == ["7", "2", "8", "0"]
     assert lines[2].split()[:3] == ["studio", VERSION, "current"] and lines[2].split()[4:] == ["4", "0", "0", "0"]
+
+
+EXPECTED_GOSU_ERRORS = {
+    "MSG_EX_UNKNOWN_SYMBOL": "Example symbol {0} is not known",
+    "MSG_EX_ARGUMENTS": "Expected {0} example arguments but found {1}",
+    "MSG_EX_QUOTED": "Cannot use ''{0}'' as an example value",
+}
+
+
+@pytest.mark.parametrize("entry", [GOSU_ERRORS_ENTRY, "elsewhere/GosuErrorMessages.properties"])
+def test_the_gosu_compiler_messages_of_the_default_locale_are_imported(library, tmp_path, entry):
+    ruleset = import_studio(studio_dir(tmp_path / "app", gosu_errors=entry), library)["ruleset"]
+
+    assert ruleset["warnings"] == []
+    assert ruleset["gosu_errors"] == EXPECTED_GOSU_ERRORS
+    assert list(ruleset["gosu_errors"]) == list(EXPECTED_GOSU_ERRORS)
+    assert current_ruleset(library, "studio")["gosu_errors"] == EXPECTED_GOSU_ERRORS
+
+
+def test_missing_gosu_compiler_messages_are_a_warning_and_an_empty_map(library, tmp_path, capsys):
+    app = studio_dir(tmp_path / "app", gosu_errors=None)
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert code == 0 and out == f"studio/{VERSION}  imported  rules=4 reference_rules=0 internal_api=0 warnings=1\n"
+    assert err == "warning: Gosu compiler messages (GosuErrorMessages.properties) not found\n"
+    ruleset = current_ruleset(library, "studio")
+    assert ruleset["gosu_errors"] == {}
+    assert ruleset["warnings"] == ["Gosu compiler messages (GosuErrorMessages.properties) not found"]
 
 
 def test_rules_import_help_names_both_sources(capsys):
