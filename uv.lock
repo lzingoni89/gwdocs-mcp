@@ -531,6 +531,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "docling" },
+    { name = "lxml" },
     { name = "mcp" },
     { name = "pymupdf" },
     { name = "sentence-transformers" },
@@ -546,6 +547,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "docling", specifier = ">=2.50,<3" },
+    { name = "lxml", specifier = ">=5,<7" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pymupdf", specifier = ">=1.26,<2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },

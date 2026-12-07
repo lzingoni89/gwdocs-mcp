@@ -2,6 +2,7 @@
 
 Every name, message and description here is invented: the repository holds no Guidewire data.
 """
+import hashlib
 import io
 import json
 import zipfile
@@ -120,6 +121,43 @@ MSG_EX_QUOTED=Cannot use ''{0}'' as an example \\
 ENHANCEMENT_TEMPLATE = "enhancement ${NAME} : ${ENHANCED_CLASS} {\n\n}\n"
 SPACING_SAMPLE = "class Example {\n  var _x : int\n}\n"
 
+METADATA = "com/guidewire/studio/metadata"
+ENTITY_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="entity">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="column" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType><xs:attribute name="name" type="xs:string" use="required"/></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+"""
+TYPELIST_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="typecode.xsd"/>
+  <xs:element name="typelist">
+    <xs:complexType>
+      <xs:sequence><xs:element ref="typecode" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+"""
+TYPECODE_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="typecode">
+    <xs:complexType><xs:attribute name="code" type="xs:string" use="required"/></xs:complexType>
+  </xs:element>
+</xs:schema>
+"""
+SCHEMAS = {"datamodel.xsd": ENTITY_XSD, "typelists.xsd": TYPELIST_XSD, "typecode.xsd": TYPECODE_XSD}
+STRAY_SCHEMAS = {f"{METADATA}/readme.txt": "not a schema", f"{METADATA}/nested/deep.xsd": "<xs:schema/>",
+                 "com/guidewire/studio/other/stray.xsd": "<xs:schema/>"}
+
 
 def jar(entries: dict[str, bytes | str]) -> bytes:
     buffer = io.BytesIO()
@@ -129,11 +167,14 @@ def jar(entries: dict[str, bytes | str]) -> bytes:
     return buffer.getvalue()
 
 
-def studio_dir(root: Path, *, omit: tuple[str, ...] = (), gosu_errors: str | None = GOSU_ERRORS_ENTRY) -> Path:
-    """An application directory with `studio/plugins/...`; `omit` drops plugin directories and `gosu_errors` is the
-    entry of the compiler messages in the OS Gosu resources jar (None: no such file)."""
+def studio_dir(root: Path, *, omit: tuple[str, ...] = (), gosu_errors: str | None = GOSU_ERRORS_ENTRY,
+               schemas: dict[str, str] | None = SCHEMAS) -> Path:
+    """An application directory with `studio/plugins/...`; `omit` drops plugin directories, `gosu_errors` is the
+    entry of the compiler messages in the OS Gosu resources jar (None: no such file) and `schemas` the metadata
+    schemas of the Guidewire Studio resources jar by file name (None: none, only stray files)."""
     plugins = root / "studio" / "plugins"
     messages = {gosu_errors: GOSU_ERRORS} if gosu_errors else {}
+    metadata = {f"{METADATA}/{name}": text for name, text in (schemas or {}).items()}
     files = {
         f"ij-studio-extras/lib/ij-studio-extras-{VERSION}.jar": jar({
             "META-INF/plugin.xml": EXTRAS_XML,
@@ -159,6 +200,7 @@ def studio_dir(root: Path, *, omit: tuple[str, ...] = (), gosu_errors: str | Non
             "gw/gosu/ij/messages/GosuErrorMessages_xx.properties": "MSG_EX_UNKNOWN_SYMBOL=other language {0}\nMSG_EX_ONLY_XX=other\n",
         }),
         f"ij-studio/lib/ij-studio-{VERSION}.jar": jar({"META-INF/plugin.xml": f"<idea-plugin><name>Example Studio</name><version>{VERSION}</version></idea-plugin>"}),
+        "ij-studio/lib/studio-resources.jar": jar({**metadata, **STRAY_SCHEMAS}),
         "gradle-plugins/ij-studio-gradle-plugins.jar": jar({"idea/codeStyles/Project.xml": CODE_STYLE}),
     }
     for name, data in files.items():
@@ -199,12 +241,15 @@ def test_import_builds_the_studio_ruleset_from_the_application_directory(library
 
     assert (code, err) == (0, "")
     assert out == f"studio/{VERSION}  imported  rules=4 reference_rules=0 internal_api=0 warnings=0\n"
-    assert tree(library / "rules") == ["studio", f"studio/{VERSION}", f"studio/{VERSION}/ruleset.json"]
+    assert tree(library / "rules") == [
+        "studio", f"studio/{VERSION}", f"studio/{VERSION}/ruleset.json", f"studio/{VERSION}/schemas", f"studio/{VERSION}/schemas/datamodel.xsd",
+        f"studio/{VERSION}/schemas/typecode.xsd", f"studio/{VERSION}/schemas/typelists.xsd",
+    ]
     ruleset = json.loads((library / "rules" / "studio" / VERSION / "ruleset.json").read_text(encoding="utf-8"))
     assert (ruleset["language"], ruleset["plugin_id"], ruleset["version"], ruleset["warnings"]) == ("studio", "guidewire-studio", VERSION, [])
     assert sorted(ruleset["sources"]) == [
         "gradle-plugins/ij-studio-gradle-plugins.jar", f"ij-gosu/lib/gosu-resources-{VERSION}.jar", f"ij-gosu/lib/ij-gosu-{VERSION}.jar",
-        f"ij-studio-extras/lib/ij-studio-extras-{VERSION}.jar", f"ij-studio/lib/ij-studio-{VERSION}.jar",
+        f"ij-studio-extras/lib/ij-studio-extras-{VERSION}.jar", f"ij-studio/lib/ij-studio-{VERSION}.jar", "ij-studio/lib/studio-resources.jar",
     ]
     assert all(len(digest) == 64 for digest in ruleset["sources"].values()) and len(ruleset["source_sha256"]) == 64
     assert [rule["id"] for rule in ruleset["rules"]] == ["XT-026", "XT-009", "XT-030", "GS-002"]
@@ -345,6 +390,70 @@ def test_missing_gosu_compiler_messages_are_a_warning_and_an_empty_map(library, 
     ruleset = current_ruleset(library, "studio")
     assert ruleset["gosu_errors"] == {}
     assert ruleset["warnings"] == ["Gosu compiler messages (GosuErrorMessages.properties) not found"]
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_the_metadata_schemas_of_the_studio_plugin_are_copied_beside_the_ruleset(library, tmp_path):
+    ruleset = import_studio(studio_dir(tmp_path / "app"), library)["ruleset"]
+
+    schemas = library / "rules" / "studio" / VERSION / "schemas"
+    assert ruleset["warnings"] == []
+    assert ruleset["schemas"] == {name: sha256(SCHEMAS[name]) for name in ("datamodel.xsd", "typecode.xsd", "typelists.xsd")}
+    assert list(ruleset["schemas"]) == ["datamodel.xsd", "typecode.xsd", "typelists.xsd"]
+    assert current_ruleset(library, "studio")["schemas"] == ruleset["schemas"]
+    assert tree(schemas) == ["datamodel.xsd", "typecode.xsd", "typelists.xsd"]
+    assert all((schemas / name).read_bytes() == text.encode("utf-8") for name, text in SCHEMAS.items())
+
+
+def test_the_schemas_take_part_in_the_source_digest_only_through_the_jars(library, tmp_path):
+    first = import_studio(studio_dir(tmp_path / "one"), library)["ruleset"]
+    second = import_studio(studio_dir(tmp_path / "two", schemas={"datamodel.xsd": ENTITY_XSD}), library)["ruleset"]
+
+    for ruleset in (first, second):
+        listed = "\n".join(f"{name}:{digest}" for name, digest in sorted(ruleset["sources"].items()))
+        assert ruleset["source_sha256"] == hashlib.sha256(listed.encode("utf-8")).hexdigest()
+    assert first["source_sha256"] != second["source_sha256"]
+    changed = [name for name in first["sources"] if first["sources"][name] != second["sources"][name]]
+    assert changed == ["ij-studio/lib/studio-resources.jar"]
+
+
+def test_reimporting_replaces_the_schemas_directory(library, tmp_path, capsys):
+    assert run(capsys, "rules", "import", str(studio_dir(tmp_path / "one")))[0] == 0
+
+    code, out, err = run(capsys, "rules", "import", str(studio_dir(tmp_path / "two", schemas={"datamodel.xsd": ENTITY_XSD})))
+
+    assert (code, err) == (0, "") and out.startswith(f"studio/{VERSION}  reimported  ")
+    assert tree(library / "rules") == [
+        "studio", f"studio/{VERSION}", f"studio/{VERSION}/ruleset.json", f"studio/{VERSION}/schemas", f"studio/{VERSION}/schemas/datamodel.xsd",
+    ]
+    assert current_ruleset(library, "studio")["schemas"] == {"datamodel.xsd": sha256(ENTITY_XSD)}
+
+
+def test_missing_metadata_schemas_are_a_warning_and_an_empty_map(library, tmp_path, capsys):
+    app = studio_dir(tmp_path / "app", schemas=None)
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert code == 0 and out == f"studio/{VERSION}  imported  rules=4 reference_rules=0 internal_api=0 warnings=1\n"
+    assert err == "warning: metadata schemas (com/guidewire/studio/metadata/*.xsd) not found\n"
+    ruleset = current_ruleset(library, "studio")
+    assert ruleset["schemas"] == {}
+    assert ruleset["warnings"] == ["metadata schemas (com/guidewire/studio/metadata/*.xsd) not found"]
+    assert tree(library / "rules") == ["studio", f"studio/{VERSION}", f"studio/{VERSION}/ruleset.json"]
+
+
+def test_a_missing_studio_plugin_is_only_the_plugin_warning(library, tmp_path, capsys):
+    app = studio_dir(tmp_path / "app", omit=("ij-studio",))
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert code == 0 and out == f"studio/{VERSION}  imported  rules=4 reference_rules=0 internal_api=0 warnings=1\n"
+    assert err == "warning: plugin ij-studio not found\n"
+    assert current_ruleset(library, "studio")["schemas"] == {}
+    assert tree(library / "rules") == ["studio", f"studio/{VERSION}", f"studio/{VERSION}/ruleset.json"]
 
 
 def test_rules_import_help_names_both_sources(capsys):

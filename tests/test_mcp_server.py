@@ -13,6 +13,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_rules_import import INTERNAL_API, plugin_zip
+from test_rules_metadata import ENTITY_ERRORS, INVALID_ENTITY, VALID_TYPELIST
 from test_rules_studio_import import EXPECTED_GOSU_ERRORS, studio_dir
 
 from gwdocs import mcp_server
@@ -82,7 +83,7 @@ def make_version(library: Path, release: str) -> Path:
 
 KEY = f"{DOC}/2024.11_2026-01-01"
 OLD_KEY = f"{DOC}/2023.10_2026-01-01"
-RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api", "get_gosu_conventions", "lookup_gosu_error"}
+RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api", "get_gosu_conventions", "lookup_gosu_error", "validate_metadata"}
 TOOLS = {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc", *RULE_TOOLS}
 
 
@@ -594,6 +595,75 @@ async def test_lookup_gosu_error_without_a_studio_ruleset_asks_for_the_import(tm
         text = error_text(await call(rules_server_of(library, index_file, embedder), "lookup_gosu_error", text="MSG_EX_ARGUMENTS"))
         assert text == f"Error executing tool lookup_gosu_error: {mcp_server.MISSING_STUDIO_RULESET.format(library=library)}"
     assert not empty.exists()
+
+
+# --- metadata validation -------------------------------------------------------------------------
+
+async def test_validate_metadata_is_described_and_named_in_the_instructions(server):
+    async with Client(server) as client:
+        assert "validate_metadata" in client.instructions and ".eti" in client.instructions and ".ttx" in client.instructions
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    tool = tools["validate_metadata"]
+    assert tool.input_schema["required"] == ["content", "kind"] and set(tool.input_schema["properties"]) == {"content", "kind"}
+    assert tool.input_schema["properties"]["kind"]["enum"] == ["entity", "typelist"]
+    assert all(tool.input_schema["properties"][name].get("description") for name in ("content", "kind"))
+    assert "datamodel.xsd" in tool.description and "typelists.xsd" in tool.description and "not" in tool.description
+
+
+async def test_validate_metadata_checks_content_against_the_studio_schemas(studio_library, index_file, embedder):
+    async with Client(rules_server_of(studio_library, index_file, embedder)) as client:
+        async def validate(**arguments):
+            return payload(await client.call_tool("validate_metadata", arguments))
+
+        assert await validate(content=VALID_TYPELIST, kind="typelist") == {"version": "7.7.7", "schema": "typelists.xsd", "valid": True, "errors": []}
+        assert await validate(content=INVALID_ENTITY, kind="entity") == {
+            "version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}
+        assert "content" in error_text(await client.call_tool("validate_metadata", {"content": "  ", "kind": "entity"}))
+        assert error_text(await client.call_tool("validate_metadata", {"content": VALID_TYPELIST, "kind": "view"}))
+
+
+async def test_validate_metadata_without_a_studio_ruleset_asks_for_the_import(tmp_path, index_file, embedder, rules_library):
+    empty = tmp_path / "empty-library"
+    for library in (empty, rules_library):
+        text = error_text(await call(rules_server_of(library, index_file, embedder), "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
+        assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_STUDIO_RULESET.format(library=library)}"
+    assert not empty.exists()
+
+
+@pytest.fixture
+def schemaless_library(tmp_path) -> Path:
+    """A Studio ruleset imported from an application whose Studio plugin has no metadata schemas."""
+    library = tmp_path / "schemaless-library"
+    import_plugin(plugin_zip(tmp_path / "plugin"), library)
+    import_studio(studio_dir(tmp_path / "app", schemas=None), library)
+    return library
+
+
+@pytest.fixture
+def pre_schemas_library(studio_library) -> Path:
+    """A Studio ruleset imported before `schemas` existed."""
+    path = studio_library / "rules" / "studio" / "7.7.7" / "ruleset.json"
+    ruleset = json.loads(path.read_text(encoding="utf-8"))
+    del ruleset["schemas"]
+    path.write_text(json.dumps(ruleset), encoding="utf-8")
+    return studio_library
+
+
+async def test_validate_metadata_asks_to_import_the_application_again_without_schemas(schemaless_library, pre_schemas_library, index_file, embedder):
+    for library in (schemaless_library, pre_schemas_library):
+        text = error_text(await call(rules_server_of(library, index_file, embedder), "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
+        assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMAS.format(version='7.7.7', library=library)}"
+        assert "again" in text and "gwdocs rules import <application directory>" in text
+
+
+async def test_a_studio_ruleset_without_schemas_still_serves_the_other_studio_tools(schemaless_library, index_file, embedder):
+    async with Client(rules_server_of(schemaless_library, index_file, embedder)) as client:
+        checked = payload(await client.call_tool("check_code", {"code": STUDIO_GOSU, "language": "gosu"}))
+        conventions = payload(await client.call_tool("get_gosu_conventions", {}))
+        errors = payload(await client.call_tool("lookup_gosu_error", {"text": "MSG_EX_ARGUMENTS"}))
+    assert checked["studio_version"] == "7.7.7" and checked["findings"] == [THING, NEW_DATE]
+    assert conventions == {"version": "7.7.7", "conventions": current_ruleset(schemaless_library, "studio")["conventions"]}
+    assert [match["key"] for match in errors["matches"]] == ["MSG_EX_ARGUMENTS"]
 
 
 # --- stdio ---------------------------------------------------------------------------------------

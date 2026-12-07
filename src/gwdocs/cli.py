@@ -42,15 +42,20 @@ from gwdocs.registry import (
     sync_library,
 )
 from gwdocs.rules import (
+    METADATA_KINDS,
     SOURCE_LANGUAGES,
     STUDIO_SOURCE_LANGUAGES,
+    MissingSchemaError,
     check_all,
     current_ruleset,
     import_plugin,
     import_studio,
     language_of,
     list_rulesets,
+    metadata_kind,
     ruleset_language,
+    studio_schemas_dir,
+    validate_metadata,
 )
 
 SNIPPET_CHARS = 300
@@ -488,6 +493,37 @@ def cmd_rules_check(args) -> int:
     return 1 if findings else 0
 
 
+IMPORT_AGAIN = "import the application directory again with `gwdocs rules import <application directory>`"
+
+
+def cmd_rules_validate(args) -> int:
+    path = Path(args.file)
+    if not path.is_file():
+        raise CommandError(f"{args.file}: not found")
+    kind = args.kind or metadata_kind(path)
+    if kind is None:
+        raise CommandError(f"{args.file}: cannot tell the metadata kind from the extension; pass --kind entity or --kind typelist")
+    library = _library(args)
+    studio = current_ruleset(library, "studio")
+    if studio is None:
+        raise CommandError(f"no Guidewire Studio ruleset imported into {library}; import one with `gwdocs rules import <application directory>`")
+    if not studio.get("schemas"):
+        raise CommandError(f"the Guidewire Studio ruleset {studio.get('version')} has no metadata schemas; {IMPORT_AGAIN}")
+    try:
+        validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind)
+    except MissingSchemaError as exc:
+        raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
+    result = {"version": studio["version"], **validation}
+    if args.json:
+        _print_json(result)
+    elif result["valid"]:
+        print(f"{args.file}: valid (schema {result['schema']}, studio {result['version']})")
+    else:
+        for error in result["errors"]:
+            print(f"{args.file}:{error['line']}:{error['column']}: {error['message']}")
+    return 0 if result["valid"] else 1
+
+
 # --- parser --------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -562,7 +598,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
 
     rules_help = ("Cloud Assurance rules and Guidewire Studio inspections: import a Cloud Assurances plugin release or a Guidewire "
-                  "Studio directory, list the imported rulesets and check source files.")
+                  "Studio directory, list the imported rulesets, check source files and validate entity and typelist metadata.")
     p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
     rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
 
@@ -589,6 +625,13 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("file", metavar="FILE", help="the source file")
     q.add_argument("--language", choices=SOURCE_LANGUAGES, help="source language (default: from the extension: .java, .gs/.gsx/.gst)")
     q.add_argument("--product", metavar="P", help="the product the code is for, e.g. IntegrationGateway (rules for other products are skipped)")
+    q.add_argument("--json", action="store_true", help="print JSON")
+    q = rules_command("validate", cmd_rules_validate,
+                      "Validate an entity (.eti, .etx, .eto) or typelist (.tti, .ttx, .tix) metadata file against the metadata schema "
+                      "of the current studio ruleset (datamodel.xsd or typelists.xsd). It checks the structure only, not whether "
+                      "the entities, typelists or columns it references exist. Exits 1 when the file is not valid.")
+    q.add_argument("file", metavar="FILE", help="the metadata file")
+    q.add_argument("--kind", choices=METADATA_KINDS, help="metadata kind (default: from the extension)")
     q.add_argument("--json", action="store_true", help="print JSON")
     return parser
 

@@ -1,5 +1,6 @@
 """Rulesets in the library: `<library>/rules/<language>/<version>/ruleset.json`, plus the imported `source.zip` for a
-Cloud Assurances plugin (a Guidewire Studio import, language `studio`, keeps only the ruleset).
+Cloud Assurances plugin (a Guidewire Studio import, language `studio`, keeps the ruleset and the metadata schemas in
+`schemas/`).
 
 The current ruleset of a language is the last imported one, whatever its version; re-importing the same
 zip keeps its import time, so it keeps its place (the same rule as document versions).
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from gwdocs.ingest.version import import_time
 from gwdocs.rules.plugin import RulesError, parse_plugin
-from gwdocs.rules.studio import parse_studio
+from gwdocs.rules.studio import _VERSION, parse_studio
 
 RULESET_SCHEMA = 1
 RULES_DIR = "rules"
@@ -22,6 +23,7 @@ RULESET_FILE = "ruleset.json"
 STUDIO_LANGUAGE = "studio"
 STUDIO_PLUGIN_ID = "guidewire-studio"
 SOURCE_FILE = "source.zip"
+SCHEMAS_DIR = "schemas"
 # Seconds to wait before each retry of a swap rename that Windows denied (antivirus and indexer locks).
 RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
 
@@ -74,6 +76,13 @@ def list_rulesets(library) -> list[dict]:
     ]
 
 
+def studio_schemas_dir(library, version: str) -> Path:
+    """`<library>/rules/studio/<version>/schemas/`, where the import keeps the metadata schemas of that Studio version."""
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        raise RulesError(f"invalid Guidewire Studio ruleset version {version!r}")
+    return rules_dir(library) / STUDIO_LANGUAGE / version / SCHEMAS_DIR
+
+
 def current_ruleset(library, language: str) -> dict | None:
     """The last imported ruleset of `language` (e.g. `java`), or None when none was imported."""
     rulesets = [ruleset for ruleset in map(read_ruleset, ruleset_dirs(library)) if ruleset.get("language") == language]
@@ -92,14 +101,17 @@ def _rename(src: Path, dest: Path) -> None:
 
 
 def _write_dir(target: Path, files: dict[str, bytes]) -> None:
-    """Build the directory in a hidden sibling and swap it in, replacing any previous copy."""
+    """Build the directory in a hidden sibling and swap it in, replacing any previous copy; a file name may hold
+    `/`-separated subdirectories."""
     target.parent.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:8]
     tmp = target.with_name(f".{target.name}.tmp-{token}")
     try:
         tmp.mkdir()
         for name, data in files.items():
-            (tmp / name).write_bytes(data)
+            path = tmp.joinpath(*name.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -152,7 +164,7 @@ def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
 
 def import_studio(directory, library, *, now: str | None = None) -> dict:
     """Import a Guidewire Studio directory (the application, its `studio/` or its plugins directory) as
-    `<library>/rules/studio/<version>/ruleset.json`; the jars are not copied.
+    `<library>/rules/studio/<version>/ruleset.json`, with the metadata schemas in `schemas/`; the jars are not copied.
 
     Returns `{"status": "imported" | "reimported", "path": <version dir>, "ruleset": {...}}`. Raises
     RulesError (a ValueError) before writing anything when the directory has no Guidewire Inspections plugin.
@@ -170,8 +182,11 @@ def import_studio(directory, library, *, now: str | None = None) -> dict:
         "schema": RULESET_SCHEMA, "plugin_id": STUDIO_PLUGIN_ID, "language": STUDIO_LANGUAGE, "version": parsed["version"],
         "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "sources": sources, "rules": parsed["rules"],
         "reference_rules": [], "internal_api": {}, "settings": {}, "conventions": parsed["conventions"],
-        "gosu_errors": parsed["gosu_errors"], "warnings": parsed["warnings"],
+        "gosu_errors": parsed["gosu_errors"],
+        "schemas": {name: hashlib.sha256(data).hexdigest() for name, data in parsed["schemas"].items()}, "warnings": parsed["warnings"],
     }
     status = "reimported" if target.exists() else "imported"
-    _write_dir(target, {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")})
+    files = {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")}
+    files.update({f"{SCHEMAS_DIR}/{name}": data for name, data in parsed["schemas"].items()})
+    _write_dir(target, files)
     return {"status": status, "path": target, "ruleset": ruleset}

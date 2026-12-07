@@ -5,6 +5,7 @@ description = "Local knowledge base and MCP server for licensed Guidewire PDF do
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "docling>=2.50,<3",
+    "lxml>=5,<7",
     "mcp>=2.3,<3",
     "pymupdf>=1.26,<2",
     "sentence-transformers>=5,<7",

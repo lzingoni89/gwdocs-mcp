@@ -578,7 +578,7 @@ def test_the_rules_package_stays_light(tmp_path):
     script = (
         "import sys\n"
         "import gwdocs.rules\n"
-        "heavy = [m for m in ('docling', 'torch', 'sentence_transformers', 'sqlite3', 'gwdocs.index') if m in sys.modules]\n"
+        "heavy = [m for m in ('docling', 'torch', 'sentence_transformers', 'sqlite3', 'gwdocs.index', 'lxml') if m in sys.modules]\n"
         "assert not heavy, heavy\n"
         "print('ok')\n"
     )

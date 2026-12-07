@@ -2,7 +2,8 @@
 
 The inspections of the Guidewire Inspections (`ij-studio-extras`), Guidewire Studio (`ij-studio`) and OS Gosu
 (`ij-gosu`) plugins become rules; the Gosu and Java code style, live templates, file templates and formatter
-samples become `conventions`; the default-locale Gosu compiler messages of the OS Gosu plugin become `gosu_errors`.
+samples become `conventions`; the default-locale Gosu compiler messages of the OS Gosu plugin become `gosu_errors`;
+the metadata schemas of the Guidewire Studio plugin are returned as bytes to be stored beside the ruleset.
 Only resource files and the string constants of class files are read; every jar is opened in place and nothing is
 extracted, so entry names never become file system paths.
 """
@@ -19,12 +20,16 @@ from gwdocs.rules.plugin import DEFAULT_LEVEL, RulesError, _entries, _parse_xml,
 EXTRAS = "ij-studio-extras"
 PLUGINS = (EXTRAS, "ij-studio", "ij-gosu")
 GOSU_PLUGIN = "ij-gosu"
+STUDIO_PLUGIN = "ij-studio"
 CODE_STYLE_JAR = "gradle-plugins/ij-studio-gradle-plugins.jar"
 CODE_STYLE_FILE = "idea/codeStyles/Project.xml"
 ID_CLASS_SUFFIX = "InspectionID"
 IMPORT_LAYOUT = "IMPORT_LAYOUT_TABLE"
 GOSU_ERRORS_FILE = "GosuErrorMessages.properties"
 MISSING_GOSU_ERRORS = f"Gosu compiler messages ({GOSU_ERRORS_FILE}) not found"
+METADATA_DIR = "com/guidewire/studio/metadata"
+SCHEMA_SUFFIX = ".xsd"
+MISSING_SCHEMAS = f"metadata schemas ({METADATA_DIR}/*{SCHEMA_SUFFIX}) not found"
 
 # The text check of a rule, by the simple name of its implementation class without `Inspection`.
 CHECKS = {
@@ -46,6 +51,7 @@ _RULE_ID = re.compile(r"[A-Z]{2,}-\d+")
 _IDENT = r"[A-Za-z_$][\w$]*"
 _IDENTIFIER = re.compile(_IDENT)
 _QUALIFIED_CLASS = re.compile(rf"(?:{_IDENT}\.)+[A-Z][\w$]*")
+_SCHEMA_NAME = re.compile(rf"[\w-][\w.-]*{re.escape(SCHEMA_SUFFIX)}")
 
 
 def plugins_dir(directory: Path) -> Path | None:
@@ -332,10 +338,21 @@ def _gosu_errors(gosu: _Plugin, warnings: list[str]) -> dict[str, str]:
     return {key: value for key, value in read_properties(gosu.text(entries[0])) if key is not None}
 
 
+def _schemas(studio: _Plugin, warnings: list[str]) -> dict[str, bytes]:
+    """`{file name: bytes}` of the `*.xsd` files directly in the metadata directory of the Guidewire Studio plugin jars;
+    only plain file names are kept, so they can be written as files."""
+    entries = [entry for entry in studio.files
+               if PurePosixPath(entry).parent.as_posix() == METADATA_DIR and _SCHEMA_NAME.fullmatch(PurePosixPath(entry).name)]
+    if not entries:
+        warnings.append(MISSING_SCHEMAS)
+        return {}
+    return {PurePosixPath(entry).name: studio.read(entry) for entry in sorted(entries)}
+
+
 def parse_studio(directory, label: str | None = None) -> dict:
-    """`{version, rules, conventions, gosu_errors, sources, warnings}` from a Studio application, `studio/` or plugins directory;
-    `sources` maps each jar read (relative to the plugins directory) to its sha256. Raises RulesError for a directory
-    without the Guidewire Inspections plugin."""
+    """`{version, rules, conventions, gosu_errors, schemas, sources, warnings}` from a Studio application, `studio/` or
+    plugins directory; `schemas` maps each metadata schema file name to its bytes and `sources` each jar read (relative
+    to the plugins directory) to its sha256. Raises RulesError for a directory without the Guidewire Inspections plugin."""
     directory = Path(directory)
     label = label or str(directory)
     if not directory.is_dir():
@@ -376,9 +393,10 @@ def parse_studio(directory, label: str | None = None) -> dict:
             warnings.append(f"code style ({CODE_STYLE_JAR}) not found")
         conventions = _conventions(loaded.get(GOSU_PLUGIN), style, warnings)
         gosu_errors = _gosu_errors(loaded[GOSU_PLUGIN], warnings) if GOSU_PLUGIN in loaded else {}
+        schemas = _schemas(loaded[STUDIO_PLUGIN], warnings) if STUDIO_PLUGIN in loaded else {}
         sources = {jar.name: jar.sha256 for jar in opened}
     finally:
         for jar in opened:
             jar.close()
-    return {"version": version, "rules": rules, "conventions": conventions, "gosu_errors": gosu_errors, "sources": sources,
-            "warnings": warnings}
+    return {"version": version, "rules": rules, "conventions": conventions, "gosu_errors": gosu_errors, "schemas": schemas,
+            "sources": sources, "warnings": warnings}

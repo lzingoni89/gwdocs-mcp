@@ -1,7 +1,7 @@
 """Guidewire rules: import each Cloud Assurances plugin release and the Guidewire Studio inspections as versioned,
-data-only rulesets.
+data-only rulesets, and validate metadata XML against the Studio metadata schemas.
 
-Kept free of Docling, torch and SQLite so the CLI and the MCP server load it cheaply.
+Kept free of Docling, torch, SQLite and lxml (loaded only when validating metadata) so the CLI and the MCP server load it cheaply.
 """
 from gwdocs.rules.checker import (
     LIMITS,
@@ -16,6 +16,14 @@ from gwdocs.rules.checker import (
     ruleset_language,
 )
 from gwdocs.rules.classfile import read_class_strings
+from gwdocs.rules.metadata import (
+    METADATA_EXTENSIONS,
+    METADATA_KINDS,
+    METADATA_SCHEMAS,
+    MissingSchemaError,
+    metadata_kind,
+    validate_metadata,
+)
 from gwdocs.rules.plugin import RulesError, check_of, classify, html_to_text, parse_plugin, read_properties
 from gwdocs.rules.store import (
     RULESET_SCHEMA,
@@ -26,6 +34,7 @@ from gwdocs.rules.store import (
     read_ruleset,
     rules_dir,
     ruleset_dirs,
+    studio_schemas_dir,
 )
 from gwdocs.rules.studio_checker import (
     STUDIO_CHECKS,
@@ -40,8 +49,12 @@ from gwdocs.rules.studio_checker import (
 
 __all__ = [
     "LIMITS",
+    "METADATA_EXTENSIONS",
+    "METADATA_KINDS",
+    "METADATA_SCHEMAS",
     "MISSING_GOSU_RULESET",
     "MISSING_RULESET",
+    "MissingSchemaError",
     "RULESET_SCHEMA",
     "RulesError",
     "SOURCE_LANGUAGES",
@@ -60,6 +73,7 @@ __all__ = [
     "list_rulesets",
     "lookup_gosu_error",
     "lookup_internal_api",
+    "metadata_kind",
     "parse_plugin",
     "read_class_strings",
     "read_properties",
@@ -71,5 +85,7 @@ __all__ = [
     "ruleset_language",
     "studio_findings",
     "studio_rule_checked",
+    "studio_schemas_dir",
     "studio_summary",
+    "validate_metadata",
 ]

@@ -106,7 +106,9 @@ It reads the jars under `plugins/ij-studio-extras/lib` (Guidewire Inspections, r
 style); a missing optional plugin is a warning. As with the Cloud Assurances plugin, only resource files
 (`plugin.xml`, message bundles, inspection descriptions, templates, `Project.xml`) and the string constants of
 class files are read. It writes `library/rules/studio/<version>/ruleset.json` (the version of the Guidewire
-Inspections plugin) without copying the jars; `sources` lists each jar read with its sha256. The ruleset holds:
+Inspections plugin) without copying the jars; `sources` lists each jar read with its sha256. The metadata schemas
+(every `*.xsd` directly in `com/guidewire/studio/metadata/` of the Guidewire Studio jars, such as `datamodel.xsd` and
+`typelists.xsd`) are copied to `library/rules/studio/<version>/schemas/`. The ruleset holds:
 
 - `rules`: one per inspection of the three plugins, in plugin order, with id (`XT-026`, `GS-002`, ... or the short
   name when there is none), title, plugin, group, language, level, `enabled_by_default`, description, `message`
@@ -117,8 +119,28 @@ Inspections plugin) without copying the jars; `sources` lists each jar read with
 - `gosu_errors`: the Gosu compiler message catalog (`{key: message}`) of the default-locale
   `GosuErrorMessages.properties` found in the OS Gosu jars; the translated variants are not read. A missing file is
   a warning and an empty map.
+- `schemas`: the metadata schemas copied to `schemas/` (`{file name: sha256}`). None found is a warning and an empty
+  map (a missing Guidewire Studio plugin is only its `plugin ij-studio not found` warning).
 
 `rules list` shows the `studio` ruleset beside the Cloud Assurance one.
+
+`rules validate` (and the MCP tool `validate_metadata`) checks entity and typelist metadata XML against those schemas:
+
+```bash
+.venv/Scripts/gwdocs.exe rules validate config/extensions/entity/Contact.etx   # --kind entity|typelist, --json
+```
+
+The schema follows the extension, or `--kind`: `entity` (`.eti`, `.etx`, `.eto`) uses `datamodel.xsd`, `typelist`
+(`.tti`, `.ttx`, `.tix`) uses `typelists.xsd`. A valid file prints `<file>: valid (schema <name>, studio <version>)`
+and exits 0; otherwise each error prints as `<file>:<line>:<column>: <message>` in document order and the command
+exits 1 (malformed XML is the single error of the parser). `--json` prints `{version, schema, valid, errors}`. An
+unknown extension without `--kind`, a missing file, no `studio` ruleset, a `studio` ruleset without schemas (imported
+before they were copied: import the application directory again) or a schema missing on disk is an `error: ...` with
+exit 1. The document is parsed without resolving entities (an entity reference is reported, never expanded), loading
+DTDs or touching the network. The check is structural: it does not know whether the entities, typelists or columns a
+file references exist, which Guidewire Studio and the build still verify. The schemas are the ones Studio ships for
+editing: some base platform files use attributes they do not declare, so an error on a base `.eti` or on a
+typecode without `desc` may be the schema being stricter than the platform, not a defect in the file.
 
 `rules check` (and the MCP tool `check_code`) also checks Gosu files (`.gs`, `.gsx`, `.gst`, or `--language gosu`)
 against ten Studio inspections when a `studio` ruleset is imported, in addition to the Cloud Assurance rules;
@@ -164,7 +186,7 @@ MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`
 
 Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`, and for the Cloud
 Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api`,
-`get_gosu_conventions` and `lookup_gosu_error` (they read the rulesets of `GWDOCS_HOME` and work without a
+`get_gosu_conventions`, `lookup_gosu_error` and `validate_metadata` (they read the rulesets of `GWDOCS_HOME` and work without a
 documentation index). `list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each
 inspection with whether it is `checked`); `get_gosu_conventions` returns the `version` and `conventions` of the
 current Studio ruleset. `lookup_gosu_error(text, limit=10)` interprets a Gosu compile error: `text` is a message key
@@ -173,10 +195,15 @@ or the message as Studio or the build prints it (a `Foo.gs:12: error: ` prefix m
 matches with each `{n}` standing for any text (longest first; a template of 12 characters or more may also appear
 inside the text), and only when none of those match, the templates sharing the most words (at least two) with it. A
 Studio ruleset imported before the catalog existed asks for `gwdocs rules import <application directory>` again.
+`validate_metadata(content, kind)` validates generated metadata XML (`kind` is `entity` or `typelist`, required) and
+returns `{version, schema, valid, errors: [{line, column, message}]}`, like `rules validate`; it checks the structure
+against the schema, not references to other entities or typelists, and a Studio ruleset without schemas asks for the
+import again.
 Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
 Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code (and
 `get_gosu_conventions` once before writing Gosu), then runs `check_code` and fixes the findings (with
-`lookup_internal_api` for replacements) before presenting it. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
+`lookup_internal_api` for replacements) before presenting it; generated entity and typelist metadata goes through
+`validate_metadata` first. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
 
 ## Tests
 

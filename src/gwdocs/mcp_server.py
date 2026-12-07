@@ -25,7 +25,7 @@ import threading  # noqa: E402
 from collections.abc import Callable, Iterator  # noqa: E402
 from contextlib import asynccontextmanager, closing, contextmanager  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import Annotated  # noqa: E402
+from typing import Annotated, Literal  # noqa: E402
 
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
@@ -41,6 +41,7 @@ from gwdocs.registry import normalize_products  # noqa: E402
 from gwdocs.rules import (  # noqa: E402
     STUDIO_LIMITS,
     STUDIO_SOURCE_LANGUAGES,
+    MissingSchemaError,
     RulesError,
     check_all,
     current_ruleset,
@@ -48,7 +49,9 @@ from gwdocs.rules import (  # noqa: E402
     lookup_internal_api,
     rules_summary,
     ruleset_language,
+    studio_schemas_dir,
     studio_summary,
+    validate_metadata,
 )
 
 log = logging.getLogger(__name__)
@@ -79,7 +82,9 @@ templates and file templates. After writing the code, call check_code and fix it
 gives replacements for internal APIs) before presenting it. check_code is a text check of imports and qualified \
 names, not the Cloud Assurances plugin itself; on Gosu it also reports Guidewire Studio inspection ids (XT-...) \
 from text patterns without type information. To interpret a Gosu compile error from Studio or the build, call \
-lookup_gosu_error with its message or key.\
+lookup_gosu_error with its message or key. Before presenting generated entity or typelist metadata (.eti, .etx, .tti, \
+.ttx), call validate_metadata and fix its errors; it checks the structure against the Guidewire Studio schema, not \
+references to other entities or typelists.\
 """
 
 MISSING_INDEX = (
@@ -108,6 +113,14 @@ OLD_STUDIO_RULESET = (
     "The Guidewire Studio ruleset {version} in {library} was imported before the Gosu compiler messages were added. Ask "
     "the user to import the application directory again with `gwdocs rules import <application directory>`."
 )
+
+
+MISSING_SCHEMAS = (
+    "The Guidewire Studio ruleset {version} in {library} has no metadata schemas. Ask the user to import the application "
+    "directory again with `gwdocs rules import <application directory>`."
+)
+
+MISSING_SCHEMA_FILE = "{error}. Ask the user to import the application directory again with `gwdocs rules import <application directory>`."
 
 
 def make_embedder() -> Embedder:
@@ -424,6 +437,20 @@ class RulesService:
             raise ToolError(OLD_STUDIO_RULESET.format(version=studio.get("version"), library=self.library))
         return lookup_gosu_error(studio, text, max(1, min(int(limit), MAX_GOSU_ERROR_LIMIT)))
 
+    def validate_metadata(self, content: str, kind: str) -> dict:
+        if not content or not content.strip():
+            raise ToolError("content must not be empty")
+        studio = self._studio()
+        if not studio.get("schemas"):
+            raise ToolError(MISSING_SCHEMAS.format(version=studio.get("version"), library=self.library))
+        try:
+            result = validate_metadata(studio_schemas_dir(self.library, studio["version"]), content, kind)
+        except MissingSchemaError as exc:
+            raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
+        except RulesError as exc:
+            raise ToolError(str(exc)) from None
+        return {"version": studio["version"], **result}
+
     def lookup_internal_api(self, symbol: str) -> dict:
         if not symbol or not symbol.strip():
             raise ToolError("symbol must not be empty")
@@ -594,6 +621,22 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         `truncated` when more entries matched than `limit`.
         """
         return _json(rules.lookup_gosu_error(text, limit))
+
+    @server.tool(annotations=read_only)
+    def validate_metadata(
+        content: Annotated[str, Field(description="The whole metadata XML document, e.g. the content of an .eti, .etx, .tti or .ttx file.")],
+        kind: Annotated[Literal["entity", "typelist"], Field(description="'entity' for .eti/.etx/.eto (checked against datamodel.xsd) or "
+                                                                         "'typelist' for .tti/.ttx/.tix (checked against typelists.xsd).")],
+    ) -> TextContent:
+        """Validate Guidewire entity or typelist metadata XML against the metadata schema of the current Guidewire Studio
+        ruleset: datamodel.xsd for kind='entity', typelists.xsd for kind='typelist'. Run it on generated metadata and fix
+        the errors before presenting it.
+
+        Returns `version`, `schema`, `valid` and `errors` ({line, column, message} in document order; malformed XML is a
+        single parser error; entities are never expanded). It checks the structure against the schema only, not whether
+        the entities, typelists or columns the document references exist.
+        """
+        return _json(rules.validate_metadata(content, kind))
 
     return server
 

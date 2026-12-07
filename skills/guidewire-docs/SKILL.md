@@ -28,6 +28,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 | `check_code` | Check generated Java or Gosu (`language`, optional `product` such as `IntegrationGateway`, optional `path`) against the rules; returns findings with line, level, message and replacement. On Gosu it also reports Studio inspection findings (ids such as `XT-026`) and `studio_version`. |
 | `lookup_internal_api` | Replacement, level or removal for a Guidewire internal class or member (`com.guidewire.x.Util`, `...Util.method()`). |
 | `get_gosu_conventions` | Gosu conventions of the imported Guidewire Studio plugins: code style (options, indent, import layout), live templates, file templates, formatter samples. Call once before writing Gosu. |
+| `validate_metadata` | Validate generated entity (`kind: "entity"`: `.eti`, `.etx`, `.eto`) or typelist (`kind: "typelist"`: `.tti`, `.ttx`, `.tix`) metadata XML against the Guidewire Studio schema (`datamodel.xsd`, `typelists.xsd`); returns `valid` and `errors` with line, column and message. Structure only: it does not check that referenced entities, typelists or columns exist. |
 | `lookup_gosu_error` | Interpret a Gosu compile error from Studio or the build: pass the printed message (the `File.gs:12: error:` prefix may stay) or its key; returns the matching entries `{key, message}` of the Gosu compiler message catalog, where `{n}` marks the arguments. |
 
 ## Workflow
@@ -40,6 +41,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 6. **Cite.** When an answer or code decision relies on the docs, cite `document_name`, `release` and page(s).
 7. **Respect Cloud Assurance rules.** Before generating Guidewire Java or Gosu code (xCenters or Integration Gateway), call `list_assurance_rules`. After generating it, run `check_code` with the right `language` and `product`, fix every finding (use `lookup_internal_api` for internal-API replacements) and re-run it before presenting the code. `check_code` is a text check of imports and qualified names, not the type analysis the IntelliJ plugin performs: it does not replace the plugin, but keeps generated code from starting out in violation. Reference rules are listed but not checked: follow them by reading their titles.
 8. **Follow the Gosu conventions.** Before writing Gosu, call `get_gosu_conventions` once and follow it: indentation and options of the Gosu code style, import layout, and the shape of the live and file templates (e.g. enhancements, classes). `check_code` on Gosu also reports Guidewire Studio inspections (`XT-...` ids such as `new Date()`, `where(...)` followed by another filter, `where(...).Count == 0`, `new BigDecimal(1)`, `.commit()` inside `runWithNewBundle`): fix them like the Cloud Assurance findings. They are text patterns without type information, so a finding can be a false positive; say so instead of contorting the code, and do not assume code without findings passes the Studio inspections.
+9. **Validate generated metadata.** Before presenting entity or typelist metadata (`.eti`, `.etx`, `.tti`, `.ttx`), run `validate_metadata` with the whole document and `kind` (`entity` or `typelist`), fix every error and re-run it. It checks the structure against the Studio schema only: confirm that the entities, typelists and columns it references exist (search the docs or the project's metadata) instead of assuming it.
 
 ## Hard Rules
 
@@ -61,6 +63,7 @@ cd /c/gw/gwdocs-mcp
 .venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-Java-<version>.zip"  # each new Cloud Assurances plugin release
 .venv/Scripts/gwdocs.exe rules import C:/gw/<app>                                   # Guidewire Studio inspections and Gosu conventions
 .venv/Scripts/gwdocs.exe rules check <file.java|file.gs> --product IntegrationGateway  # check a file from the shell
+.venv/Scripts/gwdocs.exe rules validate <file.eti|file.ttx>                             # validate entity or typelist metadata
 ```
 
 The last imported version of a document becomes `current` automatically; older ones stay queryable. Product tags
