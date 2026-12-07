@@ -10,7 +10,7 @@ import codecs
 import re
 import threading
 from pathlib import Path, PurePath
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from gwdocs.rules.plugin import RulesError
@@ -54,16 +54,18 @@ def _stamp(path: Path) -> tuple | None:
 
 
 def _local(url: str, directory: Path) -> Path | None:
-    """The file `url` names when it sits directly in `directory`, else None."""
+    """The file `url` names when it sits directly in `directory`, else None; a relative `url` starts at the working directory."""
     parts = urlsplit(url)
     if parts.scheme == "file":
-        raw = url2pathname(unquote(parts.path))
+        if parts.netloc not in ("", "localhost"):
+            return None
+        raw = url2pathname(parts.path)
     elif len(parts.scheme) > 1:
         return None
     else:
         raw = url
     try:
-        target = (directory / raw).resolve()
+        target = Path(raw).resolve()
     except (OSError, ValueError):
         return None
     return target if target.parent == directory else None
@@ -87,7 +89,7 @@ def _compile(path: Path) -> tuple[object, list[Path]]:
     parser = _parser()
     parser.resolvers.add(Confined())
     try:
-        schema = etree.XMLSchema(etree.parse(str(path), parser))
+        schema = etree.XMLSchema(etree.parse(str(directory / path.name), parser))
     except (etree.XMLSyntaxError, etree.XMLSchemaParseError, OSError) as exc:
         if not refused:
             raise RulesError(f"cannot compile the metadata schema {path.name}: {exc}") from None

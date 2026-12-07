@@ -484,3 +484,28 @@ def test_a_changed_included_schema_is_compiled_again(schemas_dir):
     #Then
     assert result["valid"] is False
     assert [error["line"] for error in result["errors"]] == [2]
+
+
+def test_a_relative_schema_directory_still_validates(schemas_dir, monkeypatch):
+    #Given
+    monkeypatch.chdir(schemas_dir.parent)
+
+    #When
+    result = validate_metadata(Path(schemas_dir.name), VALID_TYPELIST, "typelist")
+
+    #Then
+    assert result == {"schema": "typelists.xsd", "valid": True, "errors": []}
+
+
+def test_a_percent_escape_in_the_schema_path_is_kept_literally(tmp_path):
+    #Given
+    directory = tmp_path / "lib%41" / "schemas"
+    directory.mkdir(parents=True)
+    for name, text in SCHEMAS.items():
+        (directory / name).write_text(text, encoding="utf-8")
+
+    #When
+    result = validate_metadata(directory, VALID_TYPELIST, "typelist")
+
+    #Then
+    assert result == {"schema": "typelists.xsd", "valid": True, "errors": []}
