@@ -12,7 +12,7 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
-from test_rules_import import INTERNAL_API, plugin_zip
+from test_rules_import import INTERNAL_API, SUITE_STUDIO_VERSION, SUITE_VERSION, expected_suite_rules, plugin_zip, suite_zip
 from test_rules_metadata import ENTITY_ERRORS, INVALID_ENTITY, INVALID_PCF, PCF_ERRORS, VALID_PCF, VALID_TYPELIST
 from test_rules_studio_import import EXPECTED_GOSU_ERRORS, OTHER_PCF_XSD, pcf_app, studio_dir
 
@@ -439,6 +439,80 @@ async def test_rule_tools_work_without_a_documentation_index(tmp_path, embedder,
         assert payload(await client.call_tool("check_code", {"code": "class A {}", "language": "java"}))["findings"] == []
         assert "gwdocs ingest" in error_text(await client.call_tool("list_documents", {}))
     assert not missing.parent.exists()
+
+
+# --- InsuranceSuite Cloud Assurance rules --------------------------------------------------------
+
+def suite_section(*indexes: int) -> dict:
+    rules = expected_suite_rules()
+    return {"version": SUITE_VERSION, "studio_version": SUITE_STUDIO_VERSION, "rules": [
+        {"id": rules[i]["id"], "title": rules[i]["title"], "language": rules[i]["language"], "standard": rules[i]["standard"],
+         "level": rules[i]["level"], "description": rules[i]["description"], "checked": False}
+        for i in indexes
+    ]}
+
+
+async def test_list_assurance_rules_adds_the_insurancesuite_section_for_java_and_gosu(rules_library, tmp_path, index_file, embedder):
+    server = rules_server_of(rules_library, index_file, embedder)
+    async with Client(server) as client:
+        before = [payload(await client.call_tool("list_assurance_rules", {"language": language})) for language in ("java", "gosu")]
+    import_plugin(suite_zip(tmp_path / "suite"), rules_library)
+    async with Client(server) as client:
+        java, gosu = [payload(await client.call_tool("list_assurance_rules", {"language": language})) for language in ("java", "gosu")]
+    assert java == {**before[0], "insurancesuite": suite_section(5, 6)}
+    assert gosu == {**before[1], "insurancesuite": suite_section(0, 1, 6)}
+    assert java["insurancesuite"]["rules"][0] == {
+        "id": "JPD-001", "title": "Example JDBC usage", "language": "JAVA", "standard": "IS-EXM-0001", "level": "ERROR",
+        "description": "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review.",
+        "checked": False,
+    }
+
+
+async def test_list_assurance_rules_for_xml_json_and_yaml_returns_only_the_insurancesuite_section(rules_library, tmp_path, index_file,
+                                                                                                   embedder):
+    import_plugin(suite_zip(tmp_path / "suite"), rules_library)
+    server = rules_server_of(rules_library, index_file, embedder)
+    async with Client(server) as client:
+        listed = {language: payload(await client.call_tool("list_assurance_rules", {"language": language}))
+                  for language in ("xml", "json", "yaml")}
+        unknown = error_text(await client.call_tool("list_assurance_rules", {"language": "kotlin"}))
+    assert listed == {"xml": {"insurancesuite": suite_section(4, 6)}, "json": {"insurancesuite": suite_section(2, 6)},
+                      "yaml": {"insurancesuite": suite_section(3, 6)}}
+    assert "unknown language 'kotlin'; expected java, gosu, xml, json or yaml" in unknown
+
+
+async def test_list_assurance_rules_with_only_the_insurancesuite_ruleset(tmp_path, index_file, embedder):
+    library = tmp_path / "suite-only"
+    import_plugin(suite_zip(tmp_path / "suite"), library)
+    async with Client(rules_server_of(library, index_file, embedder)) as client:
+        java = payload(await client.call_tool("list_assurance_rules", {}))
+        gosu = payload(await client.call_tool("list_assurance_rules", {"language": "gosu"}))
+        check = error_text(await client.call_tool("check_code", {"code": "class A {}", "language": "java"}))
+    assert (java, gosu) == ({"insurancesuite": suite_section(5, 6)}, {"insurancesuite": suite_section(0, 1, 6)})
+    assert "gwdocs rules import <zip>" in check
+
+
+async def test_xml_rules_without_the_insurancesuite_ruleset_ask_for_its_import(rules_library, index_file, embedder):
+    async with Client(rules_server_of(rules_library, index_file, embedder)) as client:
+        text = error_text(await client.call_tool("list_assurance_rules", {"language": "xml"}))
+    assert text == (f"Error executing tool list_assurance_rules: No InsuranceSuite Cloud Assurance ruleset has been imported into {rules_library}. Ask the user to import the "
+                    "InsuranceSuite Cloud Assurances plugin with `gwdocs rules import <zip>`.")
+
+
+async def test_check_code_is_unchanged_by_the_insurancesuite_ruleset(rules_library, tmp_path, index_file, embedder):
+    java = "import com.example.jdbc.Driver;\n\nclass A {\n    Driver d;\n}\n"
+    gosu = "uses com.example.jdbc.Driver\nuses com.example.internal.Thing\n\nvar d = new Driver()\n"
+    server = rules_server_of(rules_library, index_file, embedder)
+    async with Client(server) as client:
+        before = [payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
+                  payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"}))]
+    import_plugin(suite_zip(tmp_path / "suite"), rules_library)
+    async with Client(server) as client:
+        after = [payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
+                 payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"}))]
+    assert after == before
+    assert [[finding["rule_id"] for finding in result["findings"]] for result in before] == [["JPD-001", "JPD-001"],
+                                                                                            ["JPD-001", "JPD-007", "JPD-001"]]
 
 
 # --- Guidewire Studio inspections ----------------------------------------------------------------

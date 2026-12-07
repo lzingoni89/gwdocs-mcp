@@ -75,6 +75,22 @@ API map (`internal_api`: replacement and level per class or member) and the plug
 `settings` (allowed Camel logger and router, disallowed REST handler imports, mock packages and classes).
 Anything it could not find or recognise is listed as a warning.
 
+The InsuranceSuite Cloud Assurances plugin (`CloudAssurancesPlugin-<studio version>-<version>.zip`, whose jar is
+`lib/cloud-assurances-plugin-<studio version>-<version>.jar`) is imported the same way as a ruleset of its own,
+`insurancesuite`, beside the Java one and without replacing it:
+
+```bash
+.venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-<studio version>-<version>.zip"
+```
+
+It is stored as `library/rules/insurancesuite/<version>/` (the plugin version) with the Studio version of the jar name
+as `studio_version`. Every inspection of the plugin (Gosu, XML, JSON, YAML and Java ones, and those without a
+language) is a rule with its `language` as written in `plugin.xml` (null when absent) and the same id, title, level,
+description, messages and standard the Java import derives; an id that the plugin repeats for several languages is
+kept once per language. The internal API map and settings of its `nameValue.properties` are read as for the Java
+plugin. It is a catalog: `rules check` and the MCP tool `check_code` do not use it, so their findings are the same with
+or without it. `rules list` shows it as one more row (`insurancesuite`).
+
 When Guidewire ships a new plugin release, import it the same way: the last imported ruleset of each
 language is the current one, and re-importing a version replaces it. Rulesets are licensed content, so they
 live in the gitignored library and the repository holds no rule data.
@@ -229,7 +245,11 @@ Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `g
 Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api`,
 `get_gosu_conventions`, `lookup_gosu_error` and `validate_metadata` (they read the rulesets of `GWDOCS_HOME` and work without a
 documentation index). `list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each
-inspection with whether it is `checked`, plus `style: true` on the three style inspections); `check_code(code,
+inspection with whether it is `checked`, plus `style: true` on the three style inspections). When an `insurancesuite`
+ruleset is imported, it also adds an `insurancesuite` section (`version`, `studio_version`, `rules`) with the rules of
+that plugin whose language matches the requested one (`gosu` the Gosu rules, `java` the Java ones; rules without a
+language are always included), each with id, title, language, standard, level, description and `checked: false`;
+`language="xml"`, `"json"` or `"yaml"` returns only that section (an error asks for the import when there is none); `check_code(code,
 language, product, path, style=true)` runs those style checks unless `style` is `false` (for existing code where only
 defects matter); `get_gosu_conventions` returns the `version` and `conventions` of the
 current Studio ruleset. `lookup_gosu_error(text, limit=10)` interprets a Gosu compile error: `text` is a message key

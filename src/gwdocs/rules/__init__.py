@@ -1,4 +1,4 @@
-"""Guidewire rules: import each Cloud Assurances plugin release and the Guidewire Studio inspections as versioned,
+"""Guidewire rules: import each Cloud Assurances plugin release (Java-only or InsuranceSuite) and the Guidewire Studio inspections as versioned,
 data-only rulesets, and validate metadata XML against the Studio metadata schemas and PCF files against the PCF schema
 of their application.
 
@@ -26,12 +26,14 @@ from gwdocs.rules.metadata import (
     metadata_kind,
     validate_metadata,
 )
-from gwdocs.rules.plugin import RulesError, check_of, classify, html_to_text, parse_plugin, read_properties
+from gwdocs.rules.plugin import INSURANCESUITE, RulesError, check_of, classify, html_to_text, parse_plugin, read_properties
 from gwdocs.rules.store import (
+    INSURANCESUITE_LANGUAGES,
     RULESET_SCHEMA,
     current_ruleset,
     import_plugin,
     import_studio,
+    insurancesuite_summary,
     list_pcf_schemas,
     list_rulesets,
     pcf_schema,
@@ -53,6 +55,8 @@ from gwdocs.rules.studio_checker import (
 )
 
 __all__ = [
+    "INSURANCESUITE",
+    "INSURANCESUITE_LANGUAGES",
     "LIMITS",
     "METADATA_EXTENSIONS",
     "METADATA_KINDS",
@@ -76,6 +80,7 @@ __all__ = [
     "html_to_text",
     "import_plugin",
     "import_studio",
+    "insurancesuite_summary",
     "language_of",
     "list_pcf_schemas",
     "list_rulesets",

@@ -1,5 +1,6 @@
 """Rulesets in the library: `<library>/rules/<language>/<version>/ruleset.json`, plus the imported `source.zip` for a
-Cloud Assurances plugin (a Guidewire Studio import, language `studio`, keeps the ruleset and the metadata schemas in
+Cloud Assurances plugin (the Java-only plugin is language `java`, the InsuranceSuite plugin `insurancesuite`, stored by
+its plugin version; a Guidewire Studio import, language `studio`, keeps the ruleset and the metadata schemas in
 `schemas/`). An application directory also leaves its PCF schema in `<library>/rules/pcf/<Product>/` (`pcf.xsd` and
 `schema.json`), one per product: it is not a ruleset.
 
@@ -15,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from gwdocs.ingest.version import import_time
-from gwdocs.rules.plugin import RulesError, parse_plugin
+from gwdocs.rules.plugin import INSURANCESUITE, RulesError, parse_plugin
 from gwdocs.rules.studio import _VERSION, PCF_SCHEMA_FILE, PRODUCT_NAME, parse_pcf_schema, parse_studio
 
 RULESET_SCHEMA = 1
@@ -28,6 +29,7 @@ SCHEMAS_DIR = "schemas"
 PCF_DIR = "pcf"
 PCF_SCHEMA_JSON = "schema.json"
 PCF_SCHEMA_VERSION = 1
+INSURANCESUITE_LANGUAGES = ("xml", "json", "yaml")
 # Seconds to wait before each retry of a swap rename that Windows denied (antivirus and indexer locks).
 RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
 
@@ -110,6 +112,18 @@ def pcf_schema(library, product: str | None = None) -> dict | None:
     raise RulesError(f"no PCF schema imported for product {product!r}; imported products: {names}")
 
 
+def insurancesuite_summary(ruleset: dict, language: str) -> dict:
+    """`{version, studio_version, rules}` of the InsuranceSuite `ruleset` for an agent: the rules whose language is
+    `language` (any case) or that have none, each with id, title, language, standard, level, description and
+    `checked: false` (check_code does not check them)."""
+    wanted = language.casefold()
+    rules = [{
+        "id": rule["id"], "title": rule.get("title"), "language": rule.get("language"), "standard": rule.get("standard"),
+        "level": rule.get("level"), "description": rule.get("description"), "checked": False,
+    } for rule in ruleset.get("rules", []) if not rule.get("language") or rule["language"].casefold() == wanted]
+    return {"version": ruleset.get("version"), "studio_version": ruleset.get("studio_version"), "rules": rules}
+
+
 def studio_schemas_dir(library, version: str) -> Path:
     """`<library>/rules/studio/<version>/schemas/`, where the import keeps the metadata schemas of that Studio version."""
     if not isinstance(version, str) or not _VERSION.fullmatch(version):
@@ -167,7 +181,8 @@ def _write_dir(target: Path, files: dict[str, bytes]) -> None:
 
 
 def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
-    """Import a Cloud Assurances plugin zip as `<library>/rules/<language>/<version>/`.
+    """Import a Cloud Assurances plugin zip as `<library>/rules/<language>/<version>/`: `java/<version>` for the
+    Java-only plugin, `insurancesuite/<plugin version>` (with `studio_version`) for the InsuranceSuite plugin.
 
     Returns `{"status": "imported" | "reimported", "path": <version dir>, "ruleset": {...}}`. Raises
     RulesError (a ValueError) before writing anything when the zip is not a plugin.
@@ -187,6 +202,7 @@ def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
     now = now or datetime.now(UTC).isoformat(timespec="microseconds")
     ruleset = {
         "schema": RULESET_SCHEMA, "plugin_id": parsed["plugin_id"], "language": parsed["language"], "version": parsed["version"],
+        **({"studio_version": parsed["studio_version"]} if parsed["language"] == INSURANCESUITE else {}),
         "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "rules": parsed["rules"],
         "reference_rules": parsed["reference_rules"], "internal_api": parsed["internal_api"], "settings": parsed["settings"],
         "warnings": parsed["warnings"],

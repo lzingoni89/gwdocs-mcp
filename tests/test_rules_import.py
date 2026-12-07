@@ -206,6 +206,90 @@ def plugin_zip(folder: Path, version: str = VERSION, *, omit: tuple[str, ...] = 
     return path
 
 
+SUITE_STUDIO_VERSION = "8.8.8"
+SUITE_VERSION = "2030.01.2.345"
+SUITE_JAR = f"lib/cloud-assurances-plugin-{SUITE_STUDIO_VERSION}-{SUITE_VERSION}.jar"
+SUITE_PACKAGE = f"{BASE.replace('/', '.')}.inspections"
+
+SUITE_INSPECTIONS = [
+    ("cpd011", f"{SUITE_PACKAGE}.gosu.ExampleGosuJdbcUsageInspection", "Gosu"),
+    ("cpd020", f"{SUITE_PACKAGE}.gosu.ExampleGosuQueryInspection", "Gosu"),
+    ("cpd020", f"{SUITE_PACKAGE}.json.ExampleJsonQueryInspection", "JSON"),
+    ("cpd020", f"{SUITE_PACKAGE}.yaml.ExampleYamlQueryInspection", "yaml"),
+    ("cpd030", f"{SUITE_PACKAGE}.xml.ExampleXmlTypelistInspection", "XML"),
+    ("jpd001", f"{SUITE_PACKAGE}.api.ExampleJdbcUsageInspection", "JAVA"),
+    ("cpd040", f"{SUITE_PACKAGE}.any.ExampleAnyFileInspection", None),
+]
+
+SUITE_BUNDLE = """\
+inspection.group=Example group
+cpd011.name=Example Gosu JDBC usage
+cpd011.error=JDBC is not allowed in Gosu
+cpd020.name=Example query usage
+cpd020.error=Queries must be bounded
+cpd030.name=Example typelist file
+cpd030.error=Typelist codes must be unique
+cpd030.warn=Typelist code is long
+jpd001.name=Example JDBC usage
+jpd001.error=JDBC is not allowed
+cpd040.name=Example file rule
+cpd050.name=Example reference rule
+"""
+
+SUITE_PROFILES = {
+    "profiles/Example-Inspection-Profile.xml": """\
+<profile version="1.0">
+  <inspection_tool class="ExampleGosuJdbcUsage" enabled="true" level="ERROR" enabled_by_default="true"/>
+  <inspection_tool class="ExampleJdbcUsage" enabled="true" level="ERROR" enabled_by_default="true"/>
+</profile>
+""",
+    "profiles/Example-Inspection-Profile-Test.xml": """\
+<profile version="1.0">
+  <inspection_tool class="ExampleXmlTypelist" enabled="true" level="INFO" enabled_by_default="true"/>
+</profile>
+""",
+}
+
+
+def suite_plugin_xml() -> str:
+    inspections = "".join(
+        f'    <localInspection implementationClass="{impl}" key="{key}.name"'
+        + (f' language="{language}"' if language else "")
+        + f' groupKey="inspection.group" bundle="{SUITE_PACKAGE}.InspectionsBundle" enabledByDefault="true"/>\n'
+        for key, impl, language in SUITE_INSPECTIONS
+    )
+    return (
+        "<idea-plugin>\n  <id>com.example.assurances.suite</id>\n  <version>PLACEHOLDER</version>\n"
+        "  <depends>com.example.gosu</depends>\n  <depends>com.example.studio</depends>\n"
+        f'  <extensions defaultExtensionNs="com.intellij">\n{inspections}  </extensions>\n</idea-plugin>\n'
+    )
+
+
+def suite_jar() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        jar.writestr("META-INF/plugin.xml", suite_plugin_xml())
+        for _, impl, _ in SUITE_INSPECTIONS:
+            name = short_name(impl)
+            body = JDBC_DESCRIPTION if name == "ExampleJdbcUsage" else f"<html><body>Example description for {name}.</body></html>"
+            jar.writestr(f"inspectionDescriptions/{name}.html", body)
+        jar.writestr(f"{BASE}/inspections/InspectionsBundle.properties", SUITE_BUNDLE)
+        jar.writestr("nameValue/nameValue.properties", NAME_VALUE)
+        for path, strings in CLASS_STRINGS.items():
+            jar.writestr(f"{BASE}/{path}.class", class_file(strings))
+    return buffer.getvalue()
+
+
+def suite_zip(folder: Path, version: str = SUITE_VERSION, studio_version: str = SUITE_STUDIO_VERSION) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"CloudAssurancesPlugin-{studio_version}-{version}.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(f"lib/cloud-assurances-plugin-{studio_version}-{version}.jar", suite_jar())
+        for name, text in SUITE_PROFILES.items():
+            archive.writestr(name, text)
+    return path
+
+
 @pytest.fixture
 def library(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "library"
@@ -228,14 +312,19 @@ def ruleset_file(library: Path, version: str = VERSION) -> Path:
     return library / "rules" / "java" / version / "ruleset.json"
 
 
+def suite_ruleset_file(library: Path, version: str = SUITE_VERSION) -> Path:
+    return library / "rules" / "insurancesuite" / version / "ruleset.json"
+
+
+JDBC_TEXT = "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review."
+JDBC_PATTERNS = {"classes": ["com.example.jdbc.Driver", "com.example.jdbc.Connection"], "packages": ["com.example.sql."]}
+
+
 def expected_rules() -> list[dict]:
     def rule(index, title, message, patterns, *, level="WARNING", standard=None, applies_to=(), check, messages=None):
         rule_id, _, impl = INSPECTIONS[index]
         name = short_name(impl)
-        description = (
-            "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review."
-            if name == "ExampleJdbcUsage" else f"Example description for {name}."
-        )
+        description = JDBC_TEXT if name == "ExampleJdbcUsage" else f"Example description for {name}."
         return {
             "id": rule_id, "short_name": name, "title": title, "message": message,
             "messages": {"error": message} if messages is None else messages, "standard": standard, "level": level,
@@ -267,6 +356,30 @@ def expected_rules() -> list[dict]:
         rule(6, "Example internal API usage", "", {}, check="internal_api", messages={
             "fix.with": "Replace it with {1}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
         }),
+    ]
+
+
+def expected_suite_rules() -> list[dict]:
+    def rule(index, rule_id, title, message, *, messages=None, level="WARNING", standard=None, check=None, patterns=None):
+        _, impl, language = SUITE_INSPECTIONS[index]
+        name = short_name(impl)
+        return {
+            "id": rule_id, "short_name": name, "language": language, "title": title, "message": message,
+            "messages": {"error": message} if messages is None else messages, "standard": standard, "level": level,
+            "description": JDBC_TEXT if name == "ExampleJdbcUsage" else f"Example description for {name}.",
+            "applies_to": [], "check": check, "patterns": patterns or {},
+        }
+
+    return [
+        rule(0, "CPD-011", "Example Gosu JDBC usage", "JDBC is not allowed in Gosu", level="ERROR", check="jdbc", patterns=JDBC_PATTERNS),
+        rule(1, "CPD-020", "Example query usage", "Queries must be bounded"),
+        rule(2, "CPD-020", "Example query usage", "Queries must be bounded"),
+        rule(3, "CPD-020", "Example query usage", "Queries must be bounded"),
+        rule(4, "CPD-030", "Example typelist file", "Typelist codes must be unique", level="INFO",
+             messages={"error": "Typelist codes must be unique", "warn": "Typelist code is long"}),
+        rule(5, "JPD-001", "Example JDBC usage", "JDBC is not allowed", level="ERROR", standard="IS-EXM-0001", check="jdbc",
+             patterns=JDBC_PATTERNS),
+        rule(6, "CPD-040", "Example file rule", "", messages={}),
     ]
 
 
@@ -386,6 +499,112 @@ def test_the_last_imported_version_is_current(library, tmp_path, capsys):
     assert current_ruleset(library, "gosu") is None
     assert tree(library / "rules") == ["java", "java/9.9.8", "java/9.9.8/ruleset.json", "java/9.9.8/source.zip",
                                        "java/9.9.9", "java/9.9.9/ruleset.json", "java/9.9.9/source.zip"]
+
+
+# --- InsuranceSuite Cloud Assurances plugin ------------------------------------------------------
+
+def test_the_insurancesuite_zip_is_imported_as_its_own_ruleset(library, tmp_path, capsys):
+    #Given
+    source = suite_zip(tmp_path / "in")
+
+    #When
+    code, out, err = run(capsys, "rules", "import", str(source))
+
+    #Then
+    assert (code, err) == (0, "")
+    assert out == "insurancesuite/2030.01.2.345  imported  rules=7 reference_rules=1 internal_api=8 warnings=0\n"
+    assert tree(library) == ["rules", "rules/insurancesuite", "rules/insurancesuite/2030.01.2.345",
+                             "rules/insurancesuite/2030.01.2.345/ruleset.json", "rules/insurancesuite/2030.01.2.345/source.zip"]
+    assert (library / "rules/insurancesuite/2030.01.2.345/source.zip").read_bytes() == source.read_bytes()
+    ruleset = json.loads(suite_ruleset_file(library).read_text(encoding="utf-8"))
+    assert list(ruleset) == ["schema", "plugin_id", "language", "version", "studio_version", "imported_at", "source_sha256", "rules",
+                             "reference_rules", "internal_api", "settings", "warnings"]
+    assert (ruleset["schema"], ruleset["plugin_id"], ruleset["language"], ruleset["version"], ruleset["studio_version"]) == (
+        1, "com.example.assurances.suite", "insurancesuite", SUITE_VERSION, SUITE_STUDIO_VERSION)
+    assert ruleset["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert ruleset["rules"] == expected_suite_rules()
+    assert ruleset["reference_rules"] == [{"id": "CPD-050", "title": "Example reference rule", "messages": {}, "checked": False}]
+    assert ruleset["internal_api"] == EXPECTED_INTERNAL_API
+    assert ruleset["settings"] == EXPECTED_SETTINGS
+    assert ruleset["warnings"] == []
+    assert current_ruleset(library, "insurancesuite") == ruleset
+    assert current_ruleset(library, "java") is None
+
+
+def test_duplicate_ids_across_languages_are_all_kept(library, tmp_path):
+    #Given
+    source = suite_zip(tmp_path / "in")
+
+    #When
+    ruleset = import_plugin(source, library)["ruleset"]
+
+    #Then
+    assert [(rule["id"], rule["language"]) for rule in ruleset["rules"]] == [
+        ("CPD-011", "Gosu"), ("CPD-020", "Gosu"), ("CPD-020", "JSON"), ("CPD-020", "yaml"), ("CPD-030", "XML"), ("JPD-001", "JAVA"),
+        ("CPD-040", None)]
+    assert ruleset["warnings"] == []
+
+
+def test_the_java_zip_imports_byte_for_byte_beside_the_insurancesuite_ruleset(library, tmp_path, capsys):
+    #Given
+    alone = tmp_path / "alone"
+    import_plugin(plugin_zip(tmp_path / "a"), alone, now="2030-01-01T00:00:00+00:00")
+    import_plugin(suite_zip(tmp_path / "s"), library, now="2030-01-01T00:00:00+00:00")
+
+    #When
+    result = import_plugin(plugin_zip(tmp_path / "b"), library, now="2030-01-01T00:00:00+00:00")
+
+    #Then
+    assert result["status"] == "imported" and result["path"] == ruleset_file(library).parent.resolve()
+    assert ruleset_file(library).read_bytes() == ruleset_file(alone).read_bytes()
+    assert "studio_version" not in result["ruleset"] and not [rule for rule in result["ruleset"]["rules"] if "language" in rule]
+    assert tree(library / "rules") == [
+        "insurancesuite", "insurancesuite/2030.01.2.345", "insurancesuite/2030.01.2.345/ruleset.json",
+        "insurancesuite/2030.01.2.345/source.zip", "java", "java/9.9.9", "java/9.9.9/ruleset.json", "java/9.9.9/source.zip"]
+    assert current_ruleset(library, "java")["version"] == VERSION
+    assert current_ruleset(library, "insurancesuite")["version"] == SUITE_VERSION
+
+
+def test_rules_list_shows_the_insurancesuite_ruleset(library, tmp_path, capsys):
+    #Given
+    run(capsys, "rules", "import", str(plugin_zip(tmp_path / "a")))
+    run(capsys, "rules", "import", str(suite_zip(tmp_path / "s")))
+    java = json.loads(ruleset_file(library).read_text(encoding="utf-8"))
+    suite = json.loads(suite_ruleset_file(library).read_text(encoding="utf-8"))
+
+    #When
+    listed = run(capsys, "rules", "list", "--json")
+    table = run(capsys, "rules", "list")
+
+    #Then
+    assert (listed[0], listed[2]) == (0, "")
+    assert json.loads(listed[1]) == [
+        {"language": "insurancesuite", "version": SUITE_VERSION, "status": "current", "imported_at": suite["imported_at"],
+         "plugin_id": "com.example.assurances.suite", "rules": 7, "reference_rules": 1, "internal_api": 8, "warnings": 0,
+         "path": str(suite_ruleset_file(library).parent.resolve())},
+        {"language": "java", "version": VERSION, "status": "current", "imported_at": java["imported_at"], "plugin_id": "com.example.assurances",
+         "rules": 7, "reference_rules": 2, "internal_api": 8, "warnings": 0, "path": str(ruleset_file(library).parent.resolve())},
+    ]
+    width = len(suite["imported_at"])
+    assert table == (0, "\n".join([
+        f"LANGUAGE        VERSION        STATUS   {'IMPORTED'.ljust(width)}  RULES  REFERENCE  INTERNAL_API  WARNINGS",
+        f"insurancesuite  2030.01.2.345  current  {suite['imported_at']}  7      1          8             0",
+        f"java            9.9.9          current  {java['imported_at']}  7      2          8             0",
+    ]) + "\n", "")
+
+
+def test_rules_import_help_names_the_insurancesuite_plugin(capsys):
+    #Given
+    argv = ["rules", "import", "--help"]
+
+    #When
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+
+    #Then
+    out = " ".join(capsys.readouterr().out.split())
+    assert exit_info.value.code == 0
+    assert "InsuranceSuite Cloud Assurances plugin zip" in out and "insurancesuite ruleset" in out
 
 
 # --- corrections found with the real plugin --------------------------------------------------------

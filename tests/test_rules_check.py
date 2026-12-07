@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_rules_import import plugin_zip
+from test_rules_import import plugin_zip, suite_zip
 
 from gwdocs import cli
 from gwdocs.rules import LIMITS, RulesError, check_code, import_plugin
@@ -417,6 +417,19 @@ def test_rules_check_without_findings_exits_zero(imported, tmp_path, capsys):
 def test_rules_check_reads_gosu_by_extension(imported, tmp_path, capsys, suffix):
     path = source(tmp_path / "src", f"Repo{suffix}", "uses com.example.jdbc.Driver\n\nvar d = new Driver()\n")
     assert run(capsys, "rules", "check", str(path)) == (1, f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n{path}:3  ERROR  JPD-001  JDBC is not allowed\n", "")
+
+
+def test_rules_check_findings_do_not_change_with_the_insurancesuite_ruleset(imported, tmp_path, capsys):
+    path = source(tmp_path / "src", "Repo.gs", "uses com.example.jdbc.Driver\nuses com.example.internal.Thing\n\nvar d = new Driver()\n")
+    before = [run(capsys, "rules", "check", str(path)), run(capsys, "rules", "check", str(path), "--json")]
+    import_plugin(suite_zip(tmp_path / "suite"), imported)
+    after = [run(capsys, "rules", "check", str(path)), run(capsys, "rules", "check", str(path), "--json")]
+    assert after == before
+    assert before[0] == (1, (
+        f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
+        f"{path}:2  WARNING  JPD-007  Replace it with com.example.api.Thing  -> com.example.api.Thing\n"
+        f"{path}:4  ERROR  JPD-001  JDBC is not allowed\n"
+    ), "")
 
 
 def test_rules_check_needs_a_language_for_other_extensions(imported, tmp_path, capsys):

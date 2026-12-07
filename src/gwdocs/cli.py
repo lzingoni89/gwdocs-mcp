@@ -642,14 +642,19 @@ def build_parser() -> argparse.ArgumentParser:
         return q
 
     q = rules_command("import", cmd_rules_import,
-                      "Import a Cloud Assurances plugin zip as the current ruleset of its language, or a Guidewire Studio directory "
+                      "Import a Cloud Assurances plugin zip as the current ruleset of its language (the Java-only plugin as the "
+                      "java ruleset; the InsuranceSuite Cloud Assurances plugin zip, whose jar is "
+                      "cloud-assurances-plugin-<studio version>-<version>.jar, as the insurancesuite ruleset of its plugin version, "
+                      "a catalog that rules check does not use), or a Guidewire Studio directory "
                       "(the application directory, its studio/ or studio/plugins/ directory) as the current studio ruleset. "
                       "The application directory also stores its PCF schema (modules/pcf.xsd) under the product of "
                       "modules/configuration/product.properties, one per application. Re-importing a version or a product replaces it.")
     q.add_argument("source", metavar="ZIP_OR_DIR",
-                   help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>")
+                   help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip or "
+                        "CloudAssurancesPlugin-<studio version>-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>")
     q = rules_command("list", cmd_rules_list,
-                      "List imported rulesets (java from the Cloud Assurances plugin, studio from Guidewire Studio); "
+                      "List imported rulesets (java from the Cloud Assurances plugin, insurancesuite from the InsuranceSuite "
+                      "Cloud Assurances plugin, studio from Guidewire Studio); "
                       "the last imported one of each language is current. The PCF schemas imported per product follow the table.")
     q.add_argument("--json", action="store_true", help="print JSON")
     q = rules_command("check", cmd_rules_check,

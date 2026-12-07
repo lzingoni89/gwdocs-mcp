@@ -39,13 +39,17 @@ from gwdocs.index.schema import SCHEMA_VERSION, check_format, connect, get_meta 
 from gwdocs.index.store import section_id as make_section_id  # noqa: E402
 from gwdocs.registry import normalize_products  # noqa: E402
 from gwdocs.rules import (  # noqa: E402
+    INSURANCESUITE,
+    INSURANCESUITE_LANGUAGES,
     PCF,
+    SOURCE_LANGUAGES,
     STUDIO_LIMITS,
     STUDIO_SOURCE_LANGUAGES,
     MissingSchemaError,
     RulesError,
     check_all,
     current_ruleset,
+    insurancesuite_summary,
     lookup_gosu_error,
     lookup_internal_api,
     pcf_schema,
@@ -78,7 +82,8 @@ and page(s) of what you use. Narrow with `product` (or `doc_id`), not `release`:
 'Latest' or a different release string, or none, so a `release` filter silently hides most of the \
 library. Searches already target the current (last imported) version of each document; use `release` \
 only together with `doc_id` and include_superseded=true to compare versions of one document. \
-Before writing Guidewire Java or Gosu code (xCenters or Integration Gateway), call list_assurance_rules; \
+Before writing Guidewire Java or Gosu code (xCenters or Integration Gateway), call list_assurance_rules \
+(language 'xml', 'json' or 'yaml' lists the InsuranceSuite Cloud Assurance rules of those files, which are not checked); \
 before writing Gosu, also call get_gosu_conventions once and follow its Guidewire Studio code style, live \
 templates and file templates. After writing the code, call check_code and fix its findings (lookup_internal_api \
 gives replacements for internal APIs) before presenting it. check_code is a text check of imports and qualified \
@@ -108,6 +113,13 @@ MISSING_GOSU_RULESET = (
     "Assurances plugin with `gwdocs rules import <zip>` or the Guidewire Studio inspections with "
     "`gwdocs rules import <application directory>`."
 )
+
+MISSING_INSURANCESUITE_RULESET = (
+    "No InsuranceSuite Cloud Assurance ruleset has been imported into {library}. Ask the user to import the "
+    "InsuranceSuite Cloud Assurances plugin with `gwdocs rules import <zip>`."
+)
+
+RULE_LIST_LANGUAGES = (*SOURCE_LANGUAGES, *INSURANCESUITE_LANGUAGES)
 
 MISSING_STUDIO_RULESET = (
     "No Guidewire Studio ruleset has been imported into {library}. Ask the user to import the Guidewire Studio "
@@ -415,10 +427,23 @@ class RulesService:
         return ruleset, studio
 
     def list_assurance_rules(self, language: str = "java") -> dict:
-        ruleset, studio = self._rulesets(language)
-        summary = rules_summary(ruleset) if ruleset else {"limits": STUDIO_LIMITS}
+        if language not in RULE_LIST_LANGUAGES:
+            raise ToolError(f"unknown language {language!r}; expected {', '.join(RULE_LIST_LANGUAGES[:-1])} or {RULE_LIST_LANGUAGES[-1]}")
+        suite = self._read(INSURANCESUITE, "InsuranceSuite Cloud Assurance")
+        if language in INSURANCESUITE_LANGUAGES:
+            if suite is None:
+                raise ToolError(MISSING_INSURANCESUITE_RULESET.format(library=self.library))
+            return {INSURANCESUITE: insurancesuite_summary(suite, language)}
+        if suite is None:
+            ruleset, studio = self._rulesets(language)
+        else:
+            ruleset = self._read(self._kind(language), "Cloud Assurance")
+            studio = self._read("studio", "Guidewire Studio") if language in STUDIO_SOURCE_LANGUAGES else None
+        summary = rules_summary(ruleset) if ruleset else {"limits": STUDIO_LIMITS} if studio else {}
         if studio:
             summary["studio"] = studio_summary(studio)
+        if suite:
+            summary[INSURANCESUITE] = insurancesuite_summary(suite, language)
         return summary
 
     def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None,
@@ -587,14 +612,18 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     def list_assurance_rules(
         language: Annotated[str, Field(description="Source language of the code to write: 'java' or 'gosu' (both use the "
                                                    "current Java plugin ruleset; 'gosu' also lists the Guidewire Studio "
-                                                   "inspections).")] = "java",
+                                                   "inspections), or 'xml', 'json' or 'yaml' (only the InsuranceSuite "
+                                                   "Cloud Assurance rules of that language).")] = "java",
     ) -> TextContent:
         """List the Guidewire Cloud Assurance rules of the current plugin ruleset: version, and per rule its id,
         title, standard, level, description, products it applies to (empty = all), whether check_code checks it,
         and pattern counts. Reference rules (id + title) are named but not checked. For language='gosu' with an
         imported Guidewire Studio ruleset, a `studio` section adds the Studio inspections (id, title, group,
         language, level, enabled_by_default, description, checked, and `style: true` on the style inspections
-        check_code leaves out with style=false). Call it before writing Guidewire Java or Gosu
+        check_code leaves out with style=false). With an imported InsuranceSuite Cloud Assurances plugin, an
+        `insurancesuite` section (version, studio_version, rules) lists its rules of the requested language plus those
+        without one (id, title, language, standard, level, description, checked: false; check_code does not check
+        them); language='xml', 'json' or 'yaml' returns only that section. Call it before writing Guidewire Java or Gosu
         code; look up internal-API replacements with lookup_internal_api.
         """
         return _json(rules.list_assurance_rules(language))

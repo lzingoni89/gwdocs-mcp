@@ -20,8 +20,10 @@ ERROR_SUFFIX = ":ERROR"
 LOGGER_PRODUCTS = ["IntegrationGateway"]
 MAX_ENTRY_BYTES = 256 << 20
 JAR_PATTERN = "lib/cloud-assurances-plugin-<language>-<version>.jar"
+INSURANCESUITE = "insurancesuite"
 
 _JAR_NAME = re.compile(r"cloud-assurances-plugin-([a-z][a-z0-9]*)-([0-9A-Za-z][0-9A-Za-z._-]*)\.jar")
+_SUITE_JAR_NAME = re.compile(r"cloud-assurances-plugin-(\d[0-9A-Za-z._]*)-([0-9A-Za-z][0-9A-Za-z._-]*)\.jar")
 _BUNDLE_KEY = re.compile(r"([a-z]{3})(\d{3,})\.(.+)")
 _COMMENT_ID = re.compile(r"[A-Z]{2,}-\d+")
 _STANDARD = re.compile(r"\bIS-[A-Z0-9]+-\d+\b")
@@ -330,7 +332,7 @@ def _inspections(root: ET.Element) -> list[dict]:
             prefix = key.rsplit(".", 1)[0] if key and "." in key else None
             inspections.append({
                 "id": _rule_id(key, comment, short_name), "short_name": short_name, "prefix": prefix,
-                "bundle": element.get("bundle"), "implementation": impl,
+                "bundle": element.get("bundle"), "implementation": impl, "language": element.get("language"),
             })
             comment = None
     return inspections
@@ -477,19 +479,31 @@ def _levels(outer: zipfile.ZipFile, entries: dict, label: str, warnings: list[st
     return levels
 
 
+def _jar_kind(name: str) -> tuple[str, str, str | None] | None:
+    """`(language, version, studio_version)` of a plugin jar name: `insurancesuite` with the Studio version for
+    `cloud-assurances-plugin-<studio version>-<version>.jar`, else the language of the name and None; None for other jars."""
+    suite = _SUITE_JAR_NAME.fullmatch(name)
+    if suite:
+        return INSURANCESUITE, suite[2], suite[1]
+    match = _JAR_NAME.fullmatch(name)
+    return (match[1], match[2], None) if match else None
+
+
 def parse_plugin(data: bytes, label: str) -> dict:
     """`{plugin_id, language, version, rules, reference_rules, internal_api, settings, warnings}` from the bytes of a
-    plugin zip; `label` names the zip in errors. Raises RulesError for a zip that is not a plugin."""
+    plugin zip, plus `studio_version` for the InsuranceSuite plugin (language `insurancesuite`, whose rules also carry
+    the `language` of their inspection); `label` names the zip in errors. Raises RulesError for a zip that is not a plugin."""
     warnings: list[str] = []
     outer = _open_zip(data, f"{label}: not a zip file")
     entries = _entries(outer, "zip", warnings)
-    jars = sorted(name for name in entries if PurePosixPath(name).parent.name == "lib" and _JAR_NAME.fullmatch(PurePosixPath(name).name))
+    jars = sorted(name for name in entries if PurePosixPath(name).parent.name == "lib" and _jar_kind(PurePosixPath(name).name))
     if not jars:
         raise RulesError(f"{label}: no {JAR_PATTERN} in the zip")
     if len(jars) > 1:
         raise RulesError(f"{label}: more than one plugin jar: {', '.join(jars)}")
     jar_name = jars[0]
-    language, version = _JAR_NAME.fullmatch(PurePosixPath(jar_name).name).groups()
+    language, version, studio_version = _jar_kind(PurePosixPath(jar_name).name)
+    suite = language == INSURANCESUITE
     jar = _open_zip(_read(outer, entries[jar_name], label), f"{label}: {jar_name} is not a zip file")
     jar_entries = _entries(jar, "jar", warnings)
     if "META-INF/plugin.xml" not in jar_entries:
@@ -529,7 +543,7 @@ def parse_plugin(data: bytes, label: str) -> dict:
             warnings.append(f"{rule_id}: no {description_name} in {jar_name}")
         check = check_of(short_name)
         patterns: dict = {}
-        if check is None:
+        if check is None and not suite:
             warnings.append(f"{rule_id}: no known pattern source for {short_name}; the rule has its description only")
         for path, roles in SOURCES.get(check, []):
             simple = path.rsplit("/", 1)[1]
@@ -549,7 +563,8 @@ def parse_plugin(data: bytes, label: str) -> dict:
             _split_loggers(patterns, settings, rule_id, warnings)
         standard = _STANDARD.search(description)
         rules.append({
-            "id": rule_id, "short_name": short_name, "title": group.get("name"), "message": group.get("error", ""),
+            "id": rule_id, "short_name": short_name, **({"language": item["language"]} if suite else {}),
+            "title": group.get("name"), "message": group.get("error", ""),
             "messages": {key: value for key, value in group.items() if key != "name"},
             "standard": standard[0] if standard else None, "level": levels.get(short_name, DEFAULT_LEVEL),
             "description": description, "applies_to": list(LOGGER_PRODUCTS) if check == "logger" else [],
@@ -564,5 +579,6 @@ def parse_plugin(data: bytes, label: str) -> dict:
     ]
     return {
         "plugin_id": (root.findtext("id") or "").strip() or None, "language": language, "version": version,
-        "rules": rules, "reference_rules": reference_rules, "internal_api": internal_api, "settings": settings, "warnings": warnings,
+        **({"studio_version": studio_version} if suite else {}), "rules": rules, "reference_rules": reference_rules,
+        "internal_api": internal_api, "settings": settings, "warnings": warnings,
     }
