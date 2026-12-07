@@ -14,6 +14,7 @@ The plugin content is licensed: it lives under the gitignored library, and the r
 - S8. Follow-up proposed after the comparison and approved: "Chequeos de estilo. Las inspecciones que más aparecen en tu código real son de estilo; varias se pueden sumar como chequeos de texto (punto y coma redundante, largo de línea, prefijo `_` en variables privadas)." User: "respecto al punto 2, sumemos eso".
 - S9. Follow-ups listed after the merge and approved: "Validación de PCF. Encontré un `pcf.xsd` en `contactmanager/modules/configuration/src/`; se podría sumar a `validate_metadata` igual que entidades y typelists." User: "Validación de PCF: avancemos con Validación de PCF". (The file is at `<app>/modules/pcf.xsd`; the path in the proposal was a misreading of a directory listing.)
 - S10. "Ruido de los chequeos de estilo. Hoy se reportan siempre; sobre código existente son miles de hallazgos. Se puede agregar una opción para apagarlos." User: "Ruido de los chequeos de estilo: agreguemos esa opción de apagarlos".
+- S11. User, 2026-12-07: "si, importalo", answering the proposal "Importarlo. Hoy no se puede tal cual: el importador guarda los rulesets de Cloud Assurance por lenguaje `java` y versión, así que este pisaría al de Java. Hay que ajustarlo para que convivan los dos." about `C:\Users\Flecha\Downloads\CloudAssurancesPlugin-25.3.3-2026.07.4.270.zip` (the InsuranceSuite Cloud Assurance plugin: `lib/cloud-assurances-plugin-25.3.3-2026.07.4.270.jar`, 61 inspections: 16 Gosu, 25 XML, 5 JSON, 7 yaml, 7 JAVA, one without a language). Only the import and the catalog: the steps "Reemplazar los chequeos JPD-sobre-Gosu por las 16 reglas CPD de Gosu" and "Ver cuáles de las 25 de XML se pueden chequear" of the same proposal were not approved, so `check_code` and `rules check` keep their current findings.
 
 ## Design
 ### Studio directory layout (25.3.4, identical in the four applications: 85 jars, same sha256)
@@ -89,6 +90,7 @@ The style checks are the three of S8 (`redundant_semicolon`, `line_length`, `pri
 - [x] T7 (S8) worker — three Gosu style checks (redundant semicolon, line length, private var name), measured against the user's Studio run, tests, README + skill. Commit: 2d37fb0
 - [x] T8 (S10) worker — option to leave the style checks out (`--no-style`, `style`), tests, README + skill. Commit: 75223a8
 - [x] T9 (S9) worker — PCF schema import per product and `pcf` validation kind, tests, README + skill. Commit: 6bccb9c
+- [ ] T10 (S11) worker — import the InsuranceSuite Cloud Assurance plugin zip as a ruleset of its own beside `java` and `studio`, show it in `rules list` and in `list_assurance_rules`, tests with synthetic zips, README + skill. Commit:
 
 ## Log
 - L1 (user, 2026-12-06): "abrí ContactManager, y en la parte de plugins se ven 3 relacionados a Guidewire (Guidewire Inspections, Guidewire Studio y OS Gosu), podemos buscar ahi los plugins (C:\gw\santaluc\contactmanager)? me gustaría que los analises y veas la factibilidad de importarlos para mejorar el MCP. Ya que estamos busquemos lo mismo en los otros centers por si hay alguna diferencia."
