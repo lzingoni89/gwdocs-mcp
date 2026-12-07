@@ -30,6 +30,10 @@ DEFAULT_WORDING = {
 }
 MAX_RELATED = 20
 MISSING_RULESET = "no Cloud Assurance ruleset imported; run `gwdocs rules import <zip>` with the Cloud Assurances plugin zip"
+MISSING_GOSU_RULESET = (
+    "no Cloud Assurance or Guidewire Studio ruleset imported; run `gwdocs rules import <zip>` with the Cloud Assurances plugin zip "
+    "or `gwdocs rules import <application directory>` with an InsuranceSuite application directory"
+)
 
 _IDENT = r"[A-Za-z_$][\w$]*"
 _NAME = rf"{_IDENT}(?:\.{_IDENT})*(?:\.\*)?"

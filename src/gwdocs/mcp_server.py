@@ -38,7 +38,17 @@ from gwdocs.index.embed import Embedder  # noqa: E402
 from gwdocs.index.schema import SCHEMA_VERSION, check_format, connect, get_meta  # noqa: E402
 from gwdocs.index.store import section_id as make_section_id  # noqa: E402
 from gwdocs.registry import normalize_products  # noqa: E402
-from gwdocs.rules import RulesError, check_code, current_ruleset, lookup_internal_api, rules_summary, ruleset_language  # noqa: E402
+from gwdocs.rules import (  # noqa: E402
+    STUDIO_LIMITS,
+    STUDIO_SOURCE_LANGUAGES,
+    RulesError,
+    check_all,
+    current_ruleset,
+    lookup_internal_api,
+    rules_summary,
+    ruleset_language,
+    studio_summary,
+)
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +72,11 @@ and page(s) of what you use. Narrow with `product` (or `doc_id`), not `release`:
 library. Searches already target the current (last imported) version of each document; use `release` \
 only together with `doc_id` and include_superseded=true to compare versions of one document. \
 Before writing Guidewire Java or Gosu code (xCenters or Integration Gateway), call list_assurance_rules; \
-after writing it, call check_code and fix its findings (lookup_internal_api gives replacements for internal \
-APIs) before presenting the code. check_code is a text check of imports and qualified names, not the \
-Cloud Assurances plugin itself.\
+before writing Gosu, also call get_gosu_conventions once and follow its Guidewire Studio code style, live \
+templates and file templates. After writing the code, call check_code and fix its findings (lookup_internal_api \
+gives replacements for internal APIs) before presenting it. check_code is a text check of imports and qualified \
+names, not the Cloud Assurances plugin itself; on Gosu it also reports Guidewire Studio inspection ids (XT-...) \
+from text patterns without type information.\
 """
 
 MISSING_INDEX = (
@@ -76,6 +88,17 @@ MISSING_INDEX = (
 MISSING_RULESET = (
     "No Cloud Assurance ruleset has been imported into {library}. Ask the user to import the Cloud Assurances plugin "
     "with `gwdocs rules import <zip>`."
+)
+
+MISSING_GOSU_RULESET = (
+    "No Cloud Assurance or Guidewire Studio ruleset has been imported into {library}. Ask the user to import the Cloud "
+    "Assurances plugin with `gwdocs rules import <zip>` or the Guidewire Studio inspections with "
+    "`gwdocs rules import <application directory>`."
+)
+
+MISSING_STUDIO_RULESET = (
+    "No Guidewire Studio ruleset has been imported into {library}. Ask the user to import the Guidewire Studio "
+    "inspections and conventions of an InsuranceSuite application with `gwdocs rules import <application directory>`."
 )
 
 
@@ -326,32 +349,60 @@ class DocsService:
 
 
 class RulesService:
-    """The Cloud Assurance tools' logic over the rulesets of one library; each call reads the current ruleset."""
+    """The rule tools' logic over the rulesets of one library; each call reads the current rulesets."""
 
     def __init__(self, library: Path | str):
         self.library = Path(library)
 
-    def _ruleset(self, language: str) -> dict:
+    def _read(self, kind: str, label: str) -> dict | None:
         try:
-            ruleset = current_ruleset(self.library, ruleset_language(language))
+            return current_ruleset(self.library, kind)
+        except (OSError, ValueError) as exc:
+            raise ToolError(f"cannot read the {label} rulesets: {exc}") from exc
+
+    @staticmethod
+    def _kind(language: str) -> str:
+        try:
+            return ruleset_language(language)
         except RulesError as exc:
             raise ToolError(str(exc)) from None
-        except (OSError, ValueError) as exc:
-            raise ToolError(f"cannot read the Cloud Assurance rulesets: {exc}") from exc
+
+    def _ruleset(self, language: str) -> dict:
+        ruleset = self._read(self._kind(language), "Cloud Assurance")
         if ruleset is None:
             raise ToolError(MISSING_RULESET.format(library=self.library))
         return ruleset
 
+    def _rulesets(self, language: str) -> tuple[dict | None, dict | None]:
+        """The Cloud Assurance and Studio rulesets for `language` source: Studio only for Gosu, which needs either."""
+        kind = self._kind(language)
+        if language not in STUDIO_SOURCE_LANGUAGES:
+            return self._ruleset(language), None
+        ruleset, studio = self._read(kind, "Cloud Assurance"), self._read("studio", "Guidewire Studio")
+        if ruleset is None and studio is None:
+            raise ToolError(MISSING_GOSU_RULESET.format(library=self.library))
+        return ruleset, studio
+
     def list_assurance_rules(self, language: str = "java") -> dict:
-        return rules_summary(self._ruleset(language))
+        ruleset, studio = self._rulesets(language)
+        summary = rules_summary(ruleset) if ruleset else {"limits": STUDIO_LIMITS}
+        if studio:
+            summary["studio"] = studio_summary(studio)
+        return summary
 
     def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None) -> dict:
-        ruleset = self._ruleset(language)
+        ruleset, studio = self._rulesets(language)
         products = normalize_products([product]) if product else []
         try:
-            return check_code(ruleset, code, language, product=products[0] if products else None, path=path or None)
+            return check_all(ruleset, studio, code, language, product=products[0] if products else None, path=path or None)
         except RulesError as exc:
             raise ToolError(str(exc)) from None
+
+    def gosu_conventions(self) -> dict:
+        studio = self._read("studio", "Guidewire Studio")
+        if studio is None:
+            raise ToolError(MISSING_STUDIO_RULESET.format(library=self.library))
+        return {"version": studio.get("version"), "conventions": studio.get("conventions") or {}}
 
     def lookup_internal_api(self, symbol: str) -> dict:
         if not symbol or not symbol.strip():
@@ -459,12 +510,15 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     @server.tool(annotations=read_only)
     def list_assurance_rules(
         language: Annotated[str, Field(description="Source language of the code to write: 'java' or 'gosu' (both use the "
-                                                   "current Java plugin ruleset).")] = "java",
+                                                   "current Java plugin ruleset; 'gosu' also lists the Guidewire Studio "
+                                                   "inspections).")] = "java",
     ) -> TextContent:
         """List the Guidewire Cloud Assurance rules of the current plugin ruleset: version, and per rule its id,
         title, standard, level, description, products it applies to (empty = all), whether check_code checks it,
-        and pattern counts. Reference rules (id + title) are named but not checked. Call it before writing
-        Guidewire Java or Gosu code; look up internal-API replacements with lookup_internal_api.
+        and pattern counts. Reference rules (id + title) are named but not checked. For language='gosu' with an
+        imported Guidewire Studio ruleset, a `studio` section adds the Studio inspections (id, title, group,
+        language, level, enabled_by_default, description, checked). Call it before writing Guidewire Java or Gosu
+        code; look up internal-API replacements with lookup_internal_api.
         """
         return _json(rules.list_assurance_rules(language))
 
@@ -476,11 +530,13 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
                                                          "'PolicyCenter'; rules of other products are skipped.")] = None,
         path: Annotated[str | None, Field(description="The file path, if any; file-system rules skip paths under /src/test/.")] = None,
     ) -> TextContent:
-        """Check Guidewire Java or Gosu code against the current Cloud Assurance ruleset.
+        """Check Guidewire Java or Gosu code against the current Cloud Assurance ruleset and, for Gosu, the
+        Guidewire Studio inspections of the current Studio ruleset.
 
-        Returns the ruleset version, findings (rule_id, standard, level, line, match, message and, when known,
-        replacement) and `limits`: a text check of imports and qualified names, not the plugin's type analysis.
-        Run it on generated code and fix the findings before presenting it.
+        Returns the ruleset version (`studio_version` too when the Studio inspections ran), findings (rule_id,
+        standard, level, line, match, message and, when known, replacement; Studio findings carry inspection ids
+        such as XT-026) and `limits`: text checks of imports, qualified names and call patterns, not the plugins'
+        type analysis. Run it on generated code and fix the findings before presenting it.
         """
         return _json(rules.check_code(code, language, product, path))
 
@@ -494,6 +550,14 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         20, `truncated` when there are more).
         """
         return _json(rules.lookup_internal_api(symbol))
+
+    @server.tool(annotations=read_only)
+    def get_gosu_conventions() -> TextContent:
+        """The Gosu conventions of the current Guidewire Studio ruleset: `version` and `conventions` with the Gosu and
+        Java code style (options, indent, import layout), the Gosu live templates, the file templates and the
+        formatter samples. Call it once before writing Gosu and follow it.
+        """
+        return _json(rules.gosu_conventions())
 
     return server
 

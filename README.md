@@ -81,7 +81,8 @@ live in the gitignored library and the repository holds no rule data.
 
 `rules check` reads the language from the extension (`.java`; `.gs`, `.gsx`, `.gst` for Gosu) or `--language`,
 and checks both languages against the current Java plugin ruleset (the plugin release is the ruleset; the
-source language only changes how imports are read). It prints one line per finding
+source language only changes how imports are read); Gosu files are also checked against the Studio inspections
+(see below). It prints one line per finding
 (`<file>:<line>  <LEVEL>  <rule_id>  <message>`, plus `-> <replacement>` when known) and exits 1 when there
 are findings. With `--product`, rules for other products are skipped (the logger rule applies to
 `IntegrationGateway` only); the file-system rule skips paths under `/src/test/`.
@@ -109,13 +110,42 @@ Inspections plugin) without copying the jars; `sources` lists each jar read with
 
 - `rules`: one per inspection of the three plugins, in plugin order, with id (`XT-026`, `GS-002`, ... or the short
   name when there is none), title, plugin, group, language, level, `enabled_by_default`, description, `message`
-  and `messages`. A few inspections also name the text check that will cover them (`check`) and the class and
+  and `messages`. A few inspections also name the text check that covers them (`check`) and the class and
   method names read from their class files (`patterns`).
 - `conventions`: the Gosu and Java code style of `Project.xml` (`options`, `indent`, `import_layout`), the Gosu
   live templates (`name`, `description`, `text`, `variables`), the file templates and the formatter samples.
 
-`rules list` shows the `studio` ruleset beside the Cloud Assurance one. The Studio rules are not checked by
-`rules check` yet: the import makes the catalog and the conventions available.
+`rules list` shows the `studio` ruleset beside the Cloud Assurance one.
+
+`rules check` (and the MCP tool `check_code`) also checks Gosu files (`.gs`, `.gsx`, `.gst`, or `--language gosu`)
+against ten Studio inspections when a `studio` ruleset is imported, in addition to the Cloud Assurance rules;
+either ruleset is enough for Gosu, while Java files are checked only against the Cloud Assurance ruleset and never
+run the Studio checks. Comments and string literals are ignored, and each check uses the class and method names of
+the inspection's `patterns` (a rule whose needed names are missing is not checked):
+
+| Id | Check | Reported |
+|----|-------|----------|
+| XT-026 | `new_date` | `new Date()` / `new java.util.Date()` without arguments |
+| XT-027 | `where_then_filter` | `.where(...)` or `.whereTypeIs(...)` directly followed by another filtering call of the inspection's list (`.where(`, `.firstWhere(`, `.first()`, `.HasElements`, ...) |
+| XT-028 | `where_count` | `.where(...)` followed by `.Count`, `.count()`, `.size()` or `.length` compared with `0` or `1` |
+| XT-029 | `select_then_filter` | `.select(...)` directly followed by `.where(`, `.firstWhere(`, `.singleWhere(` or `.whereTypeIs(` |
+| XT-030 | `query_intersect` | `.intersect(` in a file that references the package of the inspection's query class |
+| XT-032 | `new_entity_bundle` | `new` of the inspection's bundle class (simple or qualified name) |
+| XT-033 | `explicit_commit` | `.commit()` inside the block passed to `runWithNewBundle(` |
+| XT-037 | `big_number` | `new BigDecimal(` / `new BigInteger(` with a numeric or string literal |
+| XT-038 | `big_number_value_of` | `BigDecimal.valueOf(` / `BigInteger.valueOf(` with a numeric literal |
+| XT-046 | `driver_manager` | `DriverManager.getConnection(` |
+
+A Studio finding has the same shape and output line as a Cloud Assurance one (inspection id, level and message;
+`#ref` and `{0}` in the message become the matched member name); all findings of a file are ordered by line, then
+rule id. With `--json` the result adds `studio_version` when the Studio checks ran. The exit code is unchanged:
+findings of any level, including `INFO`, exit 1. The rest of the catalog is listed (MCP `list_assurance_rules`
+with `language="gosu"`) but not checked.
+
+These are text patterns without type information, not the inspections Guidewire Studio runs: false positives (for
+example a `.where(...)` on a type that is not a collection) and misses (calls through variables, chains split by
+other expressions) are possible. They keep generated Gosu from starting out with the most common findings; the
+Studio inspections in IntelliJ remain the reference.
 
 ## Agent integration
 
@@ -130,11 +160,14 @@ MCP server entry (Pi: `~/.gentle-shell/agent/mcp.json` or `~/.pi/agent/mcp.json`
 ```
 
 Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `get_image`, and for the Cloud
-Assurance rules `list_assurance_rules`, `check_code` and `lookup_internal_api` (they read the rulesets of
-`GWDOCS_HOME` and work without a documentation index).
+Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api` and
+`get_gosu_conventions` (they read the rulesets of `GWDOCS_HOME` and work without a documentation index).
+`list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each inspection with whether it
+is `checked`); `get_gosu_conventions` returns the `version` and `conventions` of the current Studio ruleset.
 Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
-Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code, then runs
-`check_code` and fixes the findings (with `lookup_internal_api` for replacements) before presenting it. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
+Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code (and
+`get_gosu_conventions` once before writing Gosu), then runs `check_code` and fixes the findings (with
+`lookup_internal_api` for replacements) before presenting it. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
 
 ## Tests
 

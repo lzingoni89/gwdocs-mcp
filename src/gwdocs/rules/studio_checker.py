@@ -1,0 +1,290 @@
+"""Check Gosu source text against the Guidewire Studio inspections, and merge those findings with the Cloud Assurance ones.
+
+Ten inspections are reimplemented as text patterns over the source with comments and string contents blanked.
+Each takes its class and method names from the `patterns` the importer read from the inspection's class files;
+`runWithNewBundle` is the one name held here. There is no type information, so false positives and misses are possible.
+"""
+import re
+from bisect import bisect_right
+
+from gwdocs.rules.checker import (
+    MISSING_GOSU_RULESET,
+    MISSING_RULESET,
+    _closing,
+    _finding,
+    _mask,
+    check_code,
+    ruleset_language,
+)
+from gwdocs.rules.plugin import RulesError
+
+STUDIO_LIMITS = (
+    "The Guidewire Studio inspections are text checks without type information, not the inspections Guidewire Studio "
+    "runs: false positives and misses are possible, and only the inspections listed as checked are checked."
+)
+STUDIO_SOURCE_LANGUAGES = ("gosu",)
+STUDIO_CHECKS = (
+    "new_date", "where_then_filter", "where_count", "select_then_filter", "query_intersect",
+    "new_entity_bundle", "explicit_commit", "big_number", "big_number_value_of", "driver_manager",
+)
+NEW_BUNDLE_BLOCK = "runWithNewBundle"
+SELECT = "select"
+SELECT_FILTERS = {"where", "firstwhere", "singlewhere", "wheretypeis"}
+WHERE_STARTS = {"where", "wheretypeis"}
+COUNTERS = {"count", "size", "length"}
+BIG_NUMBERS = {"BigDecimal", "BigInteger"}
+
+_IDENT = r"[A-Za-z_$][\w$]*"
+_MEMBER_CALL = re.compile(rf"\.\s*(?P<name>{_IDENT})\s*\(")
+_NEXT_MEMBER = re.compile(rf"\s*(?P<dot>\.)\s*(?P<name>{_IDENT})(?P<call>\s*\()?")
+_COMPARED = re.compile(r"\s*(?:==|!=|>=|<=|>|<)\s*[01](?![\w.$])")
+_EMPTY_CALL = re.compile(r"\s*\)")
+_BLOCK = re.compile(rf"(?<![\w$]){NEW_BUNDLE_BLOCK}\s*\(", re.IGNORECASE)
+_NUMBER = re.compile(r"[+-]?\s*(?:0[xX][0-9a-fA-F_]+|(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)[A-Za-z]*")
+_STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
+
+
+class _Text:
+    """One Gosu source: its text with comments blanked (`code`), also with string contents blanked (`bare`), and line starts."""
+
+    def __init__(self, text: str):
+        self.code, self.bare = _mask(text)
+        self.starts = [0, *(match.end() for match in re.finditer("\n", text))]
+
+    def line(self, position: int) -> int:
+        return bisect_right(self.starts, position)
+
+    def call(self, prefix: str, opening: int) -> str:
+        """`prefix(` for a call with arguments, `prefix()` for one without."""
+        return f"{prefix}()" if _EMPTY_CALL.match(self.bare, opening + 1) else f"{prefix}("
+
+    def argument(self, opening: int) -> str | None:
+        """The text of the argument list opened at `opening`, comments blanked and strings kept; None when unclosed."""
+        close = _closing(self.bare, opening, "(", ")")
+        return None if close is None else self.code[opening + 1:close].strip()
+
+
+def _patterns(rule: dict) -> dict:
+    return rule.get("patterns") or {}
+
+
+def _classes(rule: dict, simple: set[str] | None = None) -> list[str]:
+    names = _patterns(rule).get("classes") or []
+    return [name for name in names if simple is None or name.rpartition(".")[2] in simple]
+
+
+def _methods(rule: dict) -> set[str]:
+    return {name.casefold() for name in _patterns(rule).get("methods") or []}
+
+
+def _class_regex(names: list[str]) -> str:
+    """A listed class written by its simple or its qualified name, as the group `cls`."""
+    spellings = sorted({spelling for name in names for spelling in (name, name.rpartition(".")[2])}, key=len, reverse=True)
+    return rf"(?<![\w$.])(?P<cls>{'|'.join(map(re.escape, spellings))})(?![\w$])"
+
+
+def _simple(name: str) -> str:
+    return name.rpartition(".")[2]
+
+
+def _new_date_classes(rule: dict) -> list[str]:
+    return _classes(rule, {"Date"})
+
+
+def _big_classes(rule: dict) -> list[str]:
+    return _classes(rule, BIG_NUMBERS)
+
+
+NEEDS = {
+    "new_date": lambda rule: bool(_new_date_classes(rule)),
+    "where_then_filter": lambda rule: bool(_methods(rule) & WHERE_STARTS),
+    "where_count": lambda rule: bool(_methods(rule) & WHERE_STARTS and _methods(rule) & COUNTERS),
+    "select_then_filter": lambda rule: bool(_methods(rule) & SELECT_FILTERS),
+    "query_intersect": lambda rule: "intersect" in _methods(rule) and any("." in name for name in _classes(rule)),
+    "new_entity_bundle": lambda rule: bool(_classes(rule)),
+    "explicit_commit": lambda rule: "commit" in _methods(rule),
+    "big_number": lambda rule: bool(_big_classes(rule)),
+    "big_number_value_of": lambda rule: bool(_big_classes(rule)) and "valueof" in _methods(rule),
+    "driver_manager": lambda rule: bool(_classes(rule)) and "getconnection" in _methods(rule),
+}
+
+
+def studio_rule_checked(rule: dict) -> bool:
+    """Whether `rule` has one of the ten text checks and its `patterns` hold the names that check needs."""
+    needs = NEEDS.get(rule.get("check"))
+    return bool(needs and needs(rule))
+
+
+def _member_text(text: _Text, follow: re.Match) -> str:
+    name = follow.group("name")
+    return text.call(f".{name}", follow.end("call") - 1) if follow.group("call") else f".{name}"
+
+
+def _new_calls(text: _Text, names: list[str]):
+    for match in re.finditer(rf"(?<![\w$.])new\s+{_class_regex(names)}\s*\(", text.bare):
+        yield match, match.end() - 1
+
+
+def _new_date(rule: dict, text: _Text):
+    for match, opening in _new_calls(text, _new_date_classes(rule)):
+        if _EMPTY_CALL.match(text.bare, opening + 1):
+            yield match.start(), f"new {match.group('cls')}()", _simple(match.group("cls"))
+
+
+def _new_entity_bundle(rule: dict, text: _Text):
+    for match, opening in _new_calls(text, _classes(rule)):
+        yield match.start(), text.call(f"new {match.group('cls')}", opening), _simple(match.group("cls"))
+
+
+def _literal(argument: str | None, strings: bool) -> bool:
+    if not argument:
+        return False
+    return bool(_NUMBER.fullmatch(argument) or (strings and _STRING.fullmatch(argument)))
+
+
+def _big_number(rule: dict, text: _Text):
+    for match, opening in _new_calls(text, _big_classes(rule)):
+        if _literal(text.argument(opening), strings=True):
+            yield match.start(), f"new {match.group('cls')}(", _simple(match.group("cls"))
+
+
+def _static_calls(text: _Text, names: list[str], method: str):
+    for match in re.finditer(rf"{_class_regex(names)}\s*\.\s*(?P<method>{_IDENT})\s*\(", text.bare):
+        if match.group("method").casefold() == method:
+            yield match, match.end() - 1
+
+
+def _big_number_value_of(rule: dict, text: _Text):
+    for match, opening in _static_calls(text, _big_classes(rule), "valueof"):
+        if _literal(text.argument(opening), strings=False):
+            yield match.start(), f"{match.group('cls')}.{match.group('method')}(", match.group("method")
+
+
+def _driver_manager(rule: dict, text: _Text):
+    for match, opening in _static_calls(text, _classes(rule), "getconnection"):
+        yield match.start(), text.call(f"{match.group('cls')}.{match.group('method')}", opening), match.group("method")
+
+
+def _chained(text: _Text, starts: set[str]):
+    """Each call `.start(...)` of `starts` and the member that directly follows its closing parenthesis."""
+    for match in _MEMBER_CALL.finditer(text.bare):
+        if match.group("name").casefold() not in starts:
+            continue
+        close = _closing(text.bare, match.end() - 1, "(", ")")
+        follow = None if close is None else _NEXT_MEMBER.match(text.bare, close + 1)
+        if follow:
+            yield follow
+
+
+def _filter_after(text: _Text, starts: set[str], filters: set[str]):
+    for follow in _chained(text, starts):
+        if follow.group("name").casefold() in filters:
+            yield follow.start("dot"), _member_text(text, follow), follow.group("name")
+
+
+def _where_then_filter(rule: dict, text: _Text):
+    yield from _filter_after(text, _methods(rule) & WHERE_STARTS, _methods(rule))
+
+
+def _select_then_filter(rule: dict, text: _Text):
+    yield from _filter_after(text, {SELECT}, _methods(rule) & SELECT_FILTERS)
+
+
+def _where_count(rule: dict, text: _Text):
+    counters = _methods(rule) & COUNTERS
+    for follow in _chained(text, _methods(rule) & WHERE_STARTS):
+        if follow.group("name").casefold() not in counters:
+            continue
+        end = follow.end()
+        if follow.group("call"):
+            empty = _EMPTY_CALL.match(text.bare, end)
+            if not empty:
+                continue
+            end = empty.end()
+        if _COMPARED.match(text.bare, end):
+            yield follow.start("dot"), _member_text(text, follow), follow.group("name")
+
+
+def _query_intersect(rule: dict, text: _Text):
+    packages = {name.rpartition(".")[0] + "." for name in _classes(rule) if "." in name}
+    if not any(re.search(rf"(?<![\w$.]){re.escape(package)}", text.bare) for package in packages):
+        return
+    for match in _MEMBER_CALL.finditer(text.bare):
+        if match.group("name").casefold() == "intersect":
+            yield match.start(), text.call(f".{match.group('name')}", match.end() - 1), match.group("name")
+
+
+def _explicit_commit(rule: dict, text: _Text):
+    for block in _BLOCK.finditer(text.bare):
+        close = _closing(text.bare, block.end() - 1, "(", ")")
+        end = len(text.bare) if close is None else close
+        for match in _MEMBER_CALL.finditer(text.bare, block.end(), end):
+            if match.group("name").casefold() == "commit" and _EMPTY_CALL.match(text.bare, match.end()):
+                yield match.start(), f".{match.group('name')}()", match.group("name")
+
+
+CHECKS = {
+    "new_date": _new_date, "where_then_filter": _where_then_filter, "where_count": _where_count,
+    "select_then_filter": _select_then_filter, "query_intersect": _query_intersect, "new_entity_bundle": _new_entity_bundle,
+    "explicit_commit": _explicit_commit, "big_number": _big_number, "big_number_value_of": _big_number_value_of,
+    "driver_manager": _driver_manager,
+}
+
+
+def _message(rule: dict, member: str) -> str:
+    text = rule.get("message") or rule.get("title") or rule["id"]
+    return text.replace(" #loc", "").replace("#loc", "").replace("#ref", member).replace("{0}", member)
+
+
+def _ordered(findings) -> list[dict]:
+    unique: dict[tuple, dict] = {}
+    for finding in findings:
+        unique.setdefault((finding["rule_id"], finding["line"], finding["match"], finding["message"]), finding)
+    return sorted(unique.values(), key=lambda finding: (finding["line"], finding["rule_id"], finding["match"]))
+
+
+def studio_findings(ruleset: dict, code: str) -> list[dict]:
+    """Findings of Gosu `code` against the checked rules of the Studio `ruleset`, ordered by line then rule id.
+
+    Each is `{rule_id, standard, level, line, match, message}`: `match` is the matched call text and the
+    message has `#ref` and `{0}` replaced by the matched member name and ` #loc` removed.
+    """
+    text = _Text(code.replace("\r\n", "\n"))
+    found = []
+    for rule in ruleset.get("rules", []):
+        if not studio_rule_checked(rule):
+            continue
+        for position, match, member in CHECKS[rule["check"]](rule, text):
+            found.append(_finding(rule, text.line(position), match, _message(rule, member)))
+    return _ordered(found)
+
+
+def studio_summary(ruleset: dict) -> dict:
+    """The Studio ruleset for an agent: each inspection with whether `check_code` checks it."""
+    rules = [{
+        "id": rule["id"], "title": rule.get("title"), "group": rule.get("group"), "language": rule.get("language"),
+        "level": rule.get("level"), "enabled_by_default": rule.get("enabled_by_default"), "description": rule.get("description"),
+        "checked": studio_rule_checked(rule),
+    } for rule in ruleset.get("rules", [])]
+    return {"version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules}
+
+
+def check_all(ruleset: dict | None, studio: dict | None, code: str, language: str, product: str | None = None,
+              path: str | None = None) -> dict:
+    """Findings of `code` against the Cloud Assurance `ruleset` and, for Gosu, the Studio inspections of `studio`.
+
+    Java needs `ruleset` and never runs the Studio checks; Gosu needs either. Returns `{"ruleset_version",
+    "findings", "limits"}` plus `"studio_version"` when the Studio checks ran; findings of both are ordered by
+    line then rule id. RulesError for an unknown language or a missing ruleset.
+    """
+    ruleset_language(language)
+    if language not in STUDIO_SOURCE_LANGUAGES or studio is None:
+        if ruleset is None:
+            raise RulesError(MISSING_GOSU_RULESET if language in STUDIO_SOURCE_LANGUAGES else MISSING_RULESET)
+        return check_code(ruleset, code, language, product=product, path=path)
+    assurance = check_code(ruleset, code, language, product=product, path=path) if ruleset else None
+    findings = (assurance["findings"] if assurance else []) + studio_findings(studio, code)
+    return {
+        "ruleset_version": assurance["ruleset_version"] if assurance else None, "studio_version": studio.get("version"),
+        "findings": _ordered(findings), "limits": " ".join(part for part in (assurance and assurance["limits"], STUDIO_LIMITS) if part),
+    }

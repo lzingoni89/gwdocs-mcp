@@ -13,11 +13,12 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_rules_import import INTERNAL_API, plugin_zip
+from test_rules_studio_import import studio_dir
 
 from gwdocs import mcp_server
 from gwdocs.index import open_index
 from gwdocs.registry import register_version
-from gwdocs.rules import LIMITS, import_plugin
+from gwdocs.rules import LIMITS, STUDIO_LIMITS, current_ruleset, import_plugin, import_studio
 
 pytestmark = pytest.mark.anyio
 
@@ -81,7 +82,7 @@ def make_version(library: Path, release: str) -> Path:
 
 KEY = f"{DOC}/2024.11_2026-01-01"
 OLD_KEY = f"{DOC}/2023.10_2026-01-01"
-RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api"}
+RULE_TOOLS = {"list_assurance_rules", "check_code", "lookup_internal_api", "get_gosu_conventions"}
 TOOLS = {"search_docs", "get_section", "get_page", "list_documents", "get_image", "get_toc", *RULE_TOOLS}
 
 
@@ -434,6 +435,105 @@ async def test_rule_tools_work_without_a_documentation_index(tmp_path, embedder,
         assert payload(await client.call_tool("check_code", {"code": "class A {}", "language": "java"}))["findings"] == []
         assert "gwdocs ingest" in error_text(await client.call_tool("list_documents", {}))
     assert not missing.parent.exists()
+
+
+# --- Guidewire Studio inspections ----------------------------------------------------------------
+
+STUDIO_GOSU = "uses com.example.internal.Thing\n\nvar d = new Date()\nvar e = new Date(1)\n"
+THING = {"rule_id": "JPD-007", "standard": None, "level": "WARNING", "line": 1, "match": "com.example.internal.Thing",
+         "message": "Replace it with com.example.api.Thing", "replacement": "com.example.api.Thing"}
+NEW_DATE = {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 3, "match": "new Date()", "message": "Use the example date utility"}
+
+
+@pytest.fixture
+def studio_library(tmp_path, rules_library) -> Path:
+    import_studio(studio_dir(tmp_path / "app"), rules_library)
+    return rules_library
+
+
+def rules_server_of(library, index_file, embedder):
+    return mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False, library=library)
+
+
+async def test_instructions_and_tools_point_to_the_gosu_conventions(server):
+    async with Client(server) as client:
+        assert "get_gosu_conventions" in client.instructions and "Studio" in client.instructions
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    assert "required" not in tools["get_gosu_conventions"].input_schema
+    assert not tools["get_gosu_conventions"].input_schema.get("properties")
+    assert "Studio" in tools["check_code"].description and "Studio" in tools["list_assurance_rules"].description
+
+
+async def test_check_code_on_gosu_adds_the_studio_findings(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    data = payload(await call(server, "check_code", code=STUDIO_GOSU, language="gosu"))
+    assert data == {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "findings": [THING, NEW_DATE], "limits": f"{LIMITS} {STUDIO_LIMITS}"}
+
+
+async def test_check_code_on_gosu_with_only_the_studio_ruleset(tmp_path, index_file, embedder):
+    library = tmp_path / "studio-only"
+    import_studio(studio_dir(tmp_path / "app"), library)
+    server = rules_server_of(library, index_file, embedder)
+    async with Client(server) as client:
+        data = payload(await client.call_tool("check_code", {"code": STUDIO_GOSU, "language": "gosu"}))
+        assert data == {"ruleset_version": None, "studio_version": "7.7.7", "findings": [NEW_DATE], "limits": STUDIO_LIMITS}
+        assert "gwdocs rules import <zip>" in error_text(await client.call_tool("check_code", {"code": "class A {}", "language": "java"}))
+        assert "gwdocs rules import <zip>" in error_text(await client.call_tool("list_assurance_rules", {}))
+        listed = payload(await client.call_tool("list_assurance_rules", {"language": "gosu"}))
+    assert set(listed) == {"studio", "limits"} and listed["limits"] == STUDIO_LIMITS
+    assert [rule["id"] for rule in listed["studio"]["rules"]] == ["XT-026", "XT-009", "XT-030", "GS-002"]
+
+
+async def test_java_check_code_and_rules_are_unchanged_by_a_studio_ruleset(rules_library, tmp_path, index_file, embedder):
+    code = "import com.example.jdbc.Driver;\n\nclass A {\n    Object d = new Date();\n}\n"
+    server = rules_server_of(rules_library, index_file, embedder)
+    async with Client(server) as client:
+        before = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})),
+                  payload(await client.call_tool("list_assurance_rules", {}))]
+    import_studio(studio_dir(tmp_path / "app"), rules_library)
+    async with Client(server) as client:
+        after = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})),
+                 payload(await client.call_tool("list_assurance_rules", {}))]
+    assert after == before
+    assert set(before[0]) == {"ruleset_version", "findings", "limits"} and [f["rule_id"] for f in before[0]["findings"]] == ["JPD-001"]
+
+
+async def test_list_assurance_rules_for_gosu_adds_the_studio_section(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    async with Client(server) as client:
+        java = payload(await client.call_tool("list_assurance_rules", {}))
+        gosu = payload(await client.call_tool("list_assurance_rules", {"language": "gosu"}))
+    assert "studio" not in java
+    assert {key: value for key, value in gosu.items() if key != "studio"} == java
+    studio = gosu["studio"]
+    assert set(studio) == {"version", "imported_at", "rules"} and studio["version"] == "7.7.7"
+    assert studio["imported_at"] == current_ruleset(studio_library, "studio")["imported_at"]
+    assert studio["rules"][0] == {
+        "id": "XT-026", "title": "Example use of new Date", "group": "Example general", "language": "Gosu", "level": "WARNING",
+        "enabled_by_default": True, "description": "Reports new Date().", "checked": True,
+    }
+    assert [(rule["id"], rule["checked"]) for rule in studio["rules"]] == [
+        ("XT-026", True), ("XT-009", False), ("XT-030", True), ("GS-002", False)]
+
+
+async def test_get_gosu_conventions_returns_the_studio_conventions(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    data = payload(await call(server, "get_gosu_conventions"))
+    assert data == {"version": "7.7.7", "conventions": current_ruleset(studio_library, "studio")["conventions"]}
+    assert data["conventions"]["live_templates"][0]["name"] == "exif"
+
+
+async def test_studio_tools_ask_for_an_import_without_a_ruleset(tmp_path, index_file, embedder, rules_library):
+    empty = tmp_path / "empty-library"
+    async with Client(rules_server_of(empty, index_file, embedder)) as client:
+        text = error_text(await client.call_tool("check_code", {"code": "var a = 1", "language": "gosu"}))
+        assert "gwdocs rules import <zip>" in text and "gwdocs rules import <application directory>" in text
+        text = error_text(await client.call_tool("list_assurance_rules", {"language": "gosu"}))
+        assert "gwdocs rules import <zip>" in text and "gwdocs rules import <application directory>" in text
+        assert "gwdocs rules import <application directory>" in error_text(await client.call_tool("get_gosu_conventions", {}))
+    assert not empty.exists()
+    async with Client(rules_server_of(rules_library, index_file, embedder)) as client:
+        assert "gwdocs rules import <application directory>" in error_text(await client.call_tool("get_gosu_conventions", {}))
 
 
 # --- stdio ---------------------------------------------------------------------------------------

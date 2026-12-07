@@ -5,6 +5,7 @@ Kept free of Docling, torch and SQLite so the CLI and the MCP server load it che
 """
 from gwdocs.rules.checker import (
     LIMITS,
+    MISSING_GOSU_RULESET,
     MISSING_RULESET,
     SOURCE_LANGUAGES,
     check_code,
@@ -26,13 +27,27 @@ from gwdocs.rules.store import (
     rules_dir,
     ruleset_dirs,
 )
+from gwdocs.rules.studio_checker import (
+    STUDIO_CHECKS,
+    STUDIO_LIMITS,
+    STUDIO_SOURCE_LANGUAGES,
+    check_all,
+    studio_findings,
+    studio_rule_checked,
+    studio_summary,
+)
 
 __all__ = [
     "LIMITS",
+    "MISSING_GOSU_RULESET",
     "MISSING_RULESET",
     "RULESET_SCHEMA",
     "RulesError",
     "SOURCE_LANGUAGES",
+    "STUDIO_CHECKS",
+    "STUDIO_LIMITS",
+    "STUDIO_SOURCE_LANGUAGES",
+    "check_all",
     "check_code",
     "check_of",
     "classify",
@@ -52,4 +67,7 @@ __all__ = [
     "rules_summary",
     "ruleset_dirs",
     "ruleset_language",
+    "studio_findings",
+    "studio_rule_checked",
+    "studio_summary",
 ]
