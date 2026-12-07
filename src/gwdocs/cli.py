@@ -514,7 +514,7 @@ def _validate_pcf(args, path: Path, library: Path) -> tuple[dict, str]:
         raise CommandError(f"no PCF schema imported into {library}; import an application directory with "
                            "`gwdocs rules import <application directory>`")
     try:
-        validation = validate_metadata(schema["path"], path.read_bytes(), PCF)
+        validation = validate_metadata(schema["path"], path.read_bytes(), PCF, recorded={PCF_SCHEMA: schema.get("sha256")})
     except MissingSchemaError as exc:
         raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
     return {"product": schema["product"], **validation}, " ".join(str(part) for part in (schema["product"], schema.get("app_version")) if part)
@@ -551,7 +551,7 @@ def _validate_studio_metadata(path: Path, library: Path, kind: str) -> dict:
     if not studio.get("schemas"):
         raise CommandError(f"the Guidewire Studio ruleset {studio.get('version')} has no metadata schemas; {IMPORT_AGAIN}")
     try:
-        validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind)
+        validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind, recorded=studio["schemas"])
     except MissingSchemaError as exc:
         raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
     return {"version": studio["version"], **validation}

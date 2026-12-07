@@ -169,7 +169,12 @@ and exits 0; otherwise each error prints as `<file>:<line>:<column>: <message>` 
 exits 1 (malformed XML is the single error of the parser). `--json` prints `{version, schema, valid, errors}`. An
 unknown extension without `--kind`, a missing file, no `studio` ruleset, a `studio` ruleset without schemas (imported
 before they were copied: import the application directory again) or a schema missing on disk is an `error: ...` with
-exit 1. The document is parsed without resolving entities (an entity reference is reported, never expanded; a document that
+exit 1. A schema only loads the content the import recorded: a file of the schema directory is loaded only when the
+sha256 of its bytes is one the import recorded (`schemas` of the Studio ruleset, or `sha256` of the PCF `schema.json`),
+whatever its name, case or link. A schema whose own content was not recorded is `error: metadata schema <name> in
+<directory> is not the one the import recorded; import the application directory again ...`, so a schema edited by
+hand in the library is refused until the application is imported again; one that includes or imports a file outside
+its directory, or a file whose content was not recorded, is an `error: cannot compile the metadata schema ...`. The document is parsed without resolving entities (an entity reference is reported, never expanded; a document that
 declares entities is rejected), loading DTDs or touching the network. The check is structural: it does not know whether the entities, typelists or columns a
 file references exist, which Guidewire Studio and the build still verify. The schemas are the ones Studio ships for
 editing: some base platform files use attributes they do not declare, so an error on a base `.eti` or on a

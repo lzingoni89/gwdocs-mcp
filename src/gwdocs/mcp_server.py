@@ -41,6 +41,7 @@ from gwdocs.registry import normalize_products  # noqa: E402
 from gwdocs.rules import (  # noqa: E402
     INSURANCESUITE,
     INSURANCESUITE_LANGUAGES,
+    METADATA_SCHEMAS,
     PCF,
     SOURCE_LANGUAGES,
     STUDIO_LIMITS,
@@ -483,7 +484,7 @@ class RulesService:
         if not studio.get("schemas"):
             raise ToolError(MISSING_SCHEMAS.format(version=studio.get("version"), library=self.library))
         try:
-            result = validate_metadata(studio_schemas_dir(self.library, studio["version"]), content, kind)
+            result = validate_metadata(studio_schemas_dir(self.library, studio["version"]), content, kind, recorded=studio["schemas"])
         except MissingSchemaError as exc:
             raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
         except RulesError as exc:
@@ -498,7 +499,7 @@ class RulesService:
         if schema is None:
             raise ToolError(MISSING_PCF_SCHEMA.format(library=self.library))
         try:
-            result = validate_metadata(schema["path"], content, PCF)
+            result = validate_metadata(schema["path"], content, PCF, recorded={METADATA_SCHEMAS[PCF]: schema.get("sha256")})
         except MissingSchemaError as exc:
             raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
         except RulesError as exc:

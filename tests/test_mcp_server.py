@@ -13,7 +13,19 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_rules_import import INTERNAL_API, SUITE_STUDIO_VERSION, SUITE_VERSION, expected_suite_rules, plugin_zip, suite_zip
-from test_rules_metadata import ENTITY_ERRORS, INVALID_ENTITY, INVALID_PCF, PCF_ERRORS, VALID_PCF, VALID_TYPELIST
+from test_rules_metadata import (
+    ENTITY_ERRORS,
+    HAND_EDITED_ENTITY_XSD,
+    INVALID_ENTITY,
+    INVALID_PCF,
+    NOT_THE_RECORDED,
+    OUTSIDE_XSD,
+    PCF_ERRORS,
+    VALID_ENTITY,
+    VALID_PCF,
+    VALID_TYPELIST,
+    include_unrecorded,
+)
 from test_rules_studio_import import EXPECTED_GOSU_ERRORS, OTHER_PCF_XSD, pcf_app, studio_dir
 
 from gwdocs import mcp_server
@@ -742,6 +754,63 @@ async def test_validate_metadata_checks_content_against_the_studio_schemas(studi
             "version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}
         assert "content" in error_text(await client.call_tool("validate_metadata", {"content": "  ", "kind": "entity"}))
         assert error_text(await client.call_tool("validate_metadata", {"content": VALID_TYPELIST, "kind": "view"}))
+
+
+async def test_validate_metadata_refuses_a_hand_edited_schema(studio_library, tmp_path, index_file, embedder):
+    #Given
+    import_studio(pcf_app(tmp_path / "pcf-app"), studio_library)
+    studio = studio_library.resolve() / "rules" / "studio" / "7.7.7" / "schemas"
+    pcf_dir = studio_library.resolve() / "rules" / "pcf" / "ExampleCenter"
+    include_unrecorded(studio, "typelists.xsd", 'schemaLocation="typecode.xsd"', 'schemaLocation="extra.xsd"')
+    (studio / "datamodel.xsd").write_text(HAND_EDITED_ENTITY_XSD, encoding="utf-8")
+    include_unrecorded(pcf_dir, "pcf.xsd", '<xs:element name="PCF">', '<xs:include schemaLocation="extra.xsd"/>\n  <xs:element name="PCF">')
+    server = rules_server_of(studio_library, index_file, embedder)
+
+    #When
+    typelist = error_text(await call(server, "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
+    entity = error_text(await call(server, "validate_metadata", content=VALID_ENTITY, kind="entity"))
+    pcf = error_text(await call(server, "validate_metadata", content=VALID_PCF, kind="pcf"))
+
+    #Then
+    def refused(name, directory):
+        error = NOT_THE_RECORDED.format(name=name, directory=directory)
+        return f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMA_FILE.format(error=error)}"
+
+    assert typelist == refused("typelists.xsd", studio)
+    assert entity == refused("datamodel.xsd", studio)
+    assert pcf == refused("pcf.xsd", pcf_dir)
+    assert "OUTSIDE-ONLY-VALUE" not in typelist + entity + pcf
+
+
+async def test_validate_metadata_refuses_an_included_schema_whose_content_was_not_recorded(studio_library, index_file, embedder):
+    #Given
+    (studio_library / "rules" / "studio" / "7.7.7" / "schemas" / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+    server = rules_server_of(studio_library, index_file, embedder)
+
+    #When
+    text = error_text(await call(server, "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
+
+    #Then
+    assert text.startswith("Error executing tool validate_metadata: cannot compile the metadata schema typelists.xsd: it references ")
+    assert text.endswith("/typecode.xsd, not recorded in the imported ruleset")
+    assert "OUTSIDE-ONLY-VALUE" not in text
+
+
+async def test_validate_metadata_refuses_a_pcf_schema_without_a_recorded_sha256(rules_library, tmp_path, index_file, embedder):
+    #Given
+    import_studio(pcf_app(tmp_path / "pcf-app"), rules_library)
+    pcf_dir = rules_library.resolve() / "rules" / "pcf" / "ExampleCenter"
+    record = json.loads((pcf_dir / "schema.json").read_text(encoding="utf-8"))
+    del record["sha256"]
+    (pcf_dir / "schema.json").write_text(json.dumps(record), encoding="utf-8")
+    server = rules_server_of(rules_library, index_file, embedder)
+
+    #When
+    text = error_text(await call(server, "validate_metadata", content=VALID_PCF, kind="pcf"))
+
+    #Then
+    error = NOT_THE_RECORDED.format(name="pcf.xsd", directory=pcf_dir)
+    assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMA_FILE.format(error=error)}"
 
 
 async def test_validate_metadata_without_a_studio_ruleset_asks_for_the_import(tmp_path, index_file, embedder, rules_library):

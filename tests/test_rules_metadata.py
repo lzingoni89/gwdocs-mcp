@@ -2,15 +2,16 @@
 
 Every schema and document here is invented: the repository holds no Guidewire metadata.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 
 import pytest
-from test_rules_studio_import import APP_VERSION, OTHER_PCF_XSD, PCF_PRODUCT, PCF_XSD, SCHEMAS, VERSION, pcf_app, run, studio_dir
+from test_rules_studio_import import APP_VERSION, ENTITY_XSD, OTHER_PCF_XSD, PCF_PRODUCT, PCF_XSD, SCHEMAS, VERSION, pcf_app, run, studio_dir
 
 from gwdocs import cli
-from gwdocs.rules import RulesError, import_studio, metadata_kind, validate_metadata
+from gwdocs.rules import METADATA_SCHEMAS, RulesError, import_studio, metadata_kind, validate_metadata
 from gwdocs.rules import metadata as metadata_module
 
 VALID_ENTITY = '<?xml version="1.0"?>\n<entity name="Example">\n  <column name="Code"/>\n</entity>\n'
@@ -615,3 +616,322 @@ def test_a_missing_imported_schema_is_an_error_until_it_is_restored(tmp_path, ty
     assert message.startswith("cannot compile the metadata schema datamodel.xsd: Failed to locate a schema at location '")
     assert message.endswith("/imported.xsd'")
     assert restored == {"schema": "datamodel.xsd", "valid": True, "errors": []}
+
+
+HAND_EDITED_ENTITY_XSD = ENTITY_XSD.replace('<xs:element name="column"',
+                                            '<xs:element name="OUTSIDE-ONLY-VALUE" minOccurs="0"/>\n        <xs:element name="column"')
+NOT_THE_RECORDED = "metadata schema {name} in {directory} is not the one the import recorded"
+IMPORT_AGAIN = "; import the application directory again with `gwdocs rules import <application directory>`"
+
+
+def recorded_in(directory: Path, *names: str) -> dict[str, str]:
+    return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in names or SCHEMAS}
+
+
+def include_unrecorded(directory: Path, name: str, find: str, replace: str) -> None:
+    (directory / "extra.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+    schema = directory / name
+    schema.write_text(schema.read_text(encoding="utf-8").replace(find, replace), encoding="utf-8")
+
+
+def test_a_schema_never_loads_a_file_the_import_did_not_record(schemas_dir):
+    #Given
+    include_unrecorded(schemas_dir, "typelists.xsd", 'schemaLocation="typecode.xsd"', 'schemaLocation="extra.xsd"')
+    recorded = recorded_in(schemas_dir)
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded)
+
+    #Then
+    message = str(raised.value)
+    assert message.startswith("cannot compile the metadata schema typelists.xsd: it references ")
+    assert message.endswith("/extra.xsd, not recorded in the imported ruleset")
+    assert "OUTSIDE-ONLY-VALUE" not in message
+
+
+def test_an_included_schema_whose_content_the_import_did_not_record_is_refused(schemas_dir):
+    #Given
+    recorded = recorded_in(schemas_dir)
+    assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded)["valid"] is True
+    (schemas_dir / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded)
+
+    #Then
+    message = str(raised.value)
+    assert type(raised.value) is RulesError
+    assert message.startswith("cannot compile the metadata schema typelists.xsd: it references ")
+    assert message.endswith("/typecode.xsd, not recorded in the imported ruleset")
+    assert "OUTSIDE-ONLY-VALUE" not in message
+
+
+def test_a_schema_compiled_without_the_record_is_not_reused_with_it(schemas_dir):
+    #Given
+    expected = {"schema": "typelists.xsd", "valid": True, "errors": []}
+    unrestricted = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded_in(schemas_dir, "typelists.xsd"))
+    recorded = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded_in(schemas_dir))
+
+    #Then
+    assert str(raised.value).endswith("/typecode.xsd, not recorded in the imported ruleset")
+    assert unrestricted == recorded == expected
+
+
+def test_a_schema_compiled_under_one_record_is_not_reused_under_another(schemas_dir):
+    #Given
+    assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded_in(schemas_dir))["valid"] is True
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded_in(schemas_dir, "typelists.xsd", "datamodel.xsd"))
+
+    #Then
+    assert str(raised.value).startswith("cannot compile the metadata schema typelists.xsd: it references ")
+    assert str(raised.value).endswith("/typecode.xsd, not recorded in the imported ruleset")
+
+
+def test_a_schema_the_import_did_not_record_is_missing(schemas_dir):
+    #When
+    with pytest.raises(metadata_module.MissingSchemaError) as raised:
+        validate_metadata(schemas_dir, VALID_ENTITY, "entity", recorded=recorded_in(schemas_dir, "typecode.xsd", "typelists.xsd"))
+
+    #Then
+    assert str(raised.value) == NOT_THE_RECORDED.format(name="datamodel.xsd", directory=schemas_dir)
+
+
+def test_a_hand_edited_recorded_schema_is_refused(schemas_dir):
+    #Given
+    recorded = recorded_in(schemas_dir)
+    assert validate_metadata(schemas_dir, VALID_ENTITY, "entity", recorded=recorded)["valid"] is True
+    (schemas_dir / "datamodel.xsd").write_text(HAND_EDITED_ENTITY_XSD, encoding="utf-8")
+
+    #When
+    with pytest.raises(metadata_module.MissingSchemaError) as raised:
+        validate_metadata(schemas_dir, VALID_ENTITY, "entity", recorded=recorded)
+
+    #Then
+    assert str(raised.value) == NOT_THE_RECORDED.format(name="datamodel.xsd", directory=schemas_dir)
+    assert "OUTSIDE-ONLY-VALUE" not in str(raised.value)
+
+
+def test_without_a_record_every_file_of_the_directory_still_loads(schemas_dir):
+    #Given
+    (schemas_dir / "datamodel.xsd").write_text(HAND_EDITED_ENTITY_XSD, encoding="utf-8")
+    include_unrecorded(schemas_dir, "typelists.xsd", 'schemaLocation="typecode.xsd"', 'schemaLocation="extra.xsd"')
+
+    #When
+    entity = validate_metadata(schemas_dir, '<entity name="a"><OUTSIDE-ONLY-VALUE/></entity>', "entity")
+    typelist = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    assert entity == {"schema": "datamodel.xsd", "valid": True, "errors": []}
+    assert typelist["valid"] is False
+    assert [error["line"] for error in typelist["errors"]] == [2]
+
+
+@pytest.mark.parametrize("name, kind, content", [("datamodel.xsd", "entity", VALID_ENTITY), ("typecode.xsd", "typelist", VALID_TYPELIST)])
+def test_an_unrecorded_hard_link_under_a_recorded_name_in_another_case_is_refused(schemas_dir, tmp_path, name, kind, content):
+    #Given
+    recorded = recorded_in(schemas_dir)
+    elsewhere = tmp_path / "elsewhere.xsd"
+    elsewhere.write_text(HAND_EDITED_ENTITY_XSD if kind == "entity" else OUTSIDE_XSD, encoding="utf-8")
+    (schemas_dir / name).unlink()
+    try:
+        os.link(elsewhere, schemas_dir / name.upper())
+    except OSError:
+        pytest.skip("hard links are not available")
+    if not (schemas_dir / name).is_file():
+        pytest.skip("case-sensitive file system")
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, content, kind, recorded=recorded)
+
+    #Then
+    message = str(raised.value)
+    if kind == "entity":
+        assert type(raised.value) is metadata_module.MissingSchemaError
+        assert message == NOT_THE_RECORDED.format(name=name, directory=schemas_dir)
+    else:
+        assert message.startswith("cannot compile the metadata schema typelists.xsd: it references ")
+        assert message.endswith(f"/{name}, not recorded in the imported ruleset")
+    assert "OUTSIDE-ONLY-VALUE" not in message
+
+
+def test_rules_validate_refuses_a_hand_edited_studio_schema(studio_library, tmp_path, capsys):
+    #Given
+    directory = studio_library.resolve() / "rules" / "studio" / VERSION / "schemas"
+    include_unrecorded(directory, "typelists.xsd", 'schemaLocation="typecode.xsd"', 'schemaLocation="extra.xsd"')
+    (directory / "datamodel.xsd").write_text(HAND_EDITED_ENTITY_XSD, encoding="utf-8")
+    typelist = metadata_file(tmp_path, "Example.tti", VALID_TYPELIST)
+    entity = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
+
+    #When
+    typelist_result = run(capsys, "rules", "validate", str(typelist))
+    entity_result = run(capsys, "rules", "validate", str(entity), "--json")
+
+    #Then
+    assert typelist_result == (1, "", f"error: {NOT_THE_RECORDED.format(name='typelists.xsd', directory=directory)}{IMPORT_AGAIN}\n")
+    assert entity_result == (1, "", f"error: {NOT_THE_RECORDED.format(name='datamodel.xsd', directory=directory)}{IMPORT_AGAIN}\n")
+    assert "OUTSIDE-ONLY-VALUE" not in json.dumps([typelist_result, entity_result])
+
+
+def test_rules_validate_refuses_an_included_studio_schema_whose_content_was_not_recorded(studio_library, tmp_path, capsys):
+    #Given
+    directory = studio_library / "rules" / "studio" / VERSION / "schemas"
+    (directory / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+    path = metadata_file(tmp_path, "Example.tti", VALID_TYPELIST)
+
+    #When
+    code, out, err = run(capsys, "rules", "validate", str(path))
+
+    #Then
+    assert (code, out) == (1, "")
+    assert err.startswith("error: cannot compile the metadata schema typelists.xsd: it references ")
+    assert err.endswith("/typecode.xsd, not recorded in the imported ruleset\n")
+    assert "OUTSIDE-ONLY-VALUE" not in err
+
+
+def test_rules_validate_refuses_a_hand_edited_pcf_schema(pcf_library, tmp_path, capsys):
+    #Given
+    directory = pcf_library.resolve() / "rules" / "pcf" / PCF_PRODUCT
+    include_unrecorded(directory, "pcf.xsd", '<xs:element name="PCF">', '<xs:include schemaLocation="extra.xsd"/>\n  <xs:element name="PCF">')
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+
+    #When
+    code, out, err = run(capsys, "rules", "validate", str(path))
+
+    #Then
+    assert (code, out, err) == (1, "", f"error: {NOT_THE_RECORDED.format(name='pcf.xsd', directory=directory)}{IMPORT_AGAIN}\n")
+    assert "OUTSIDE-ONLY-VALUE" not in err
+
+
+@pytest.mark.parametrize("sha", [None, 42, "", "0" * 64, "absent"])
+def test_rules_validate_refuses_a_pcf_schema_without_a_usable_recorded_sha256(pcf_library, tmp_path, capsys, sha):
+    #Given
+    directory = pcf_library.resolve() / "rules" / "pcf" / PCF_PRODUCT
+    record = json.loads((directory / "schema.json").read_text(encoding="utf-8"))
+    if sha == "absent":
+        del record["sha256"]
+    else:
+        record["sha256"] = sha
+    (directory / "schema.json").write_text(json.dumps(record), encoding="utf-8")
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+
+    #When
+    result = run(capsys, "rules", "validate", str(path))
+
+    #Then
+    assert result == (1, "", f"error: {NOT_THE_RECORDED.format(name='pcf.xsd', directory=directory)}{IMPORT_AGAIN}\n")
+
+
+def test_a_recorded_schema_is_found_whatever_the_case_of_its_file_name(schemas_dir):
+    #Given
+    recorded = recorded_in(schemas_dir, "datamodel.xsd")
+    (schemas_dir / "datamodel.xsd").rename(schemas_dir / "DataModel.xsd")
+    if not (schemas_dir / "datamodel.xsd").is_file():
+        pytest.skip("case-sensitive file system")
+
+    #When
+    result = validate_metadata(schemas_dir, VALID_ENTITY, "entity", recorded={"DataModel.xsd": recorded["datamodel.xsd"]})
+
+    #Then
+    assert result == {"schema": "datamodel.xsd", "valid": True, "errors": []}
+
+
+@pytest.mark.parametrize("name, kind, content", [("datamodel.xsd", "entity", VALID_ENTITY), ("typecode.xsd", "typelist", VALID_TYPELIST)])
+def test_a_recorded_schema_renamed_only_in_case_is_still_the_recorded_file(schemas_dir, name, kind, content):
+    #Given
+    recorded = recorded_in(schemas_dir)
+    (schemas_dir / name).rename(schemas_dir / name.upper())
+    if not (schemas_dir / name).is_file():
+        pytest.skip("case-sensitive file system")
+
+    #When
+    result = validate_metadata(schemas_dir, content, kind, recorded=recorded)
+
+    #Then
+    assert result == {"schema": METADATA_SCHEMAS[kind], "valid": True, "errors": []}
+
+
+def test_a_recorded_name_linked_to_unrecorded_content_is_refused(schemas_dir):
+    #Given
+    recorded = recorded_in(schemas_dir)
+    target = schemas_dir / "OTHER.XSD"
+    target.write_text(OUTSIDE_XSD, encoding="utf-8")
+    (schemas_dir / "typecode.xsd").unlink()
+    try:
+        (schemas_dir / "typecode.xsd").symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded)
+
+    #Then
+    assert str(raised.value).endswith("/typecode.xsd, not recorded in the imported ruleset")
+    assert "OUTSIDE-ONLY-VALUE" not in str(raised.value)
+
+
+def test_an_unreadable_included_schema_is_never_opened_by_the_parser(schemas_dir, monkeypatch):
+    #Given
+    from lxml import etree
+
+    recorded = recorded_in(schemas_dir)
+    dependency = (schemas_dir / "typecode.xsd").resolve()
+    dependency.write_text(OUTSIDE_XSD, encoding="utf-8")
+    read_bytes = Path.read_bytes
+    opened = []
+
+    def unreadable(path):
+        if path == dependency:
+            raise OSError("unreadable")
+        return read_bytes(path)
+
+    class Spy(etree.Resolver):
+        def resolve_filename(self, filename, context):
+            opened.append(filename)
+            return self.resolve_string(b"", context)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    monkeypatch.setattr(etree, "Resolver", Spy)
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist", recorded=recorded)
+
+    #Then
+    message = str(raised.value)
+    assert message.startswith("cannot compile the metadata schema typelists.xsd: Failed to locate a schema at location '")
+    assert message.endswith("/typecode.xsd'")
+    assert opened == []
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_an_unreadable_schema_is_a_compile_error_not_a_missing_schema(schemas_dir, monkeypatch, pinned):
+    #Given
+    recorded = recorded_in(schemas_dir) if pinned else None
+    target = (schemas_dir / "datamodel.xsd").resolve()
+    read_bytes = Path.read_bytes
+
+    def unreadable(path):
+        if path == target:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_ENTITY, "entity", recorded=recorded)
+
+    #Then
+    assert not isinstance(raised.value, metadata_module.MissingSchemaError)
+    assert str(raised.value) == f"cannot compile the metadata schema datamodel.xsd: [Errno 13] Permission denied: {str(target)!r}"
