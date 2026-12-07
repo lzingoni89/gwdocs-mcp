@@ -25,10 +25,11 @@ STUDIO_LIMITS = (
     "runs: false positives and misses are possible, and only the inspections listed as checked are checked."
 )
 STUDIO_SOURCE_LANGUAGES = ("gosu",)
+STUDIO_STYLE_CHECKS = ("redundant_semicolon", "line_length", "private_var_name")
 STUDIO_CHECKS = (
     "new_date", "where_then_filter", "where_count", "select_then_filter", "query_intersect",
     "new_entity_bundle", "explicit_commit", "big_number", "big_number_value_of", "driver_manager",
-    "redundant_semicolon", "line_length", "private_var_name",
+    *STUDIO_STYLE_CHECKS,
 )
 # The right margin the Line is too long inspection reports (`121/120`); the plugin holds it in no string constant.
 LINE_LIMIT = 120
@@ -328,16 +329,17 @@ def _ordered(findings) -> list[dict]:
     return sorted(unique.values(), key=lambda finding: (finding["line"], finding["rule_id"], finding["match"]))
 
 
-def studio_findings(ruleset: dict, code: str) -> list[dict]:
+def studio_findings(ruleset: dict, code: str, *, style: bool = True) -> list[dict]:
     """Findings of Gosu `code` against the checked rules of the Studio `ruleset`, ordered by line then rule id.
 
     Each is `{rule_id, standard, level, line, match, message}`: `match` is the matched call text and the
-    message has `#ref` and `{0}` replaced by the matched member name and ` #loc` removed.
+    message has `#ref` and `{0}` replaced by the matched member name and ` #loc` removed. With `style=False`
+    the style checks (`STUDIO_STYLE_CHECKS`) do not run.
     """
     text = _Text(code.replace("\r\n", "\n"))
     found = []
     for rule in ruleset.get("rules", []):
-        if not studio_rule_checked(rule):
+        if not studio_rule_checked(rule) or (not style and rule["check"] in STUDIO_STYLE_CHECKS):
             continue
         for position, match, member in CHECKS[rule["check"]](rule, text):
             found.append(_finding(rule, text.line(position), match, _message(rule, member)))
@@ -345,11 +347,12 @@ def studio_findings(ruleset: dict, code: str) -> list[dict]:
 
 
 def studio_summary(ruleset: dict) -> dict:
-    """The Studio ruleset for an agent: each inspection with whether `check_code` checks it."""
+    """The Studio ruleset for an agent: each inspection with whether `check_code` checks it, and `style: true`
+    on the inspections whose check is a style check."""
     rules = [{
         "id": rule["id"], "title": rule.get("title"), "group": rule.get("group"), "language": rule.get("language"),
         "level": rule.get("level"), "enabled_by_default": rule.get("enabled_by_default"), "description": rule.get("description"),
-        "checked": studio_rule_checked(rule),
+        "checked": studio_rule_checked(rule), **({"style": True} if rule.get("check") in STUDIO_STYLE_CHECKS else {}),
     } for rule in ruleset.get("rules", [])]
     return {"version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules}
 
@@ -404,12 +407,13 @@ def lookup_gosu_error(ruleset: dict, text: str, limit: int = GOSU_ERROR_LIMIT) -
 
 
 def check_all(ruleset: dict | None, studio: dict | None, code: str, language: str, product: str | None = None,
-              path: str | None = None) -> dict:
+              path: str | None = None, *, style: bool = True) -> dict:
     """Findings of `code` against the Cloud Assurance `ruleset` and, for Gosu, the Studio inspections of `studio`.
 
     Java needs `ruleset` and never runs the Studio checks; Gosu needs either. Returns `{"ruleset_version",
     "findings", "limits"}` plus `"studio_version"` when the Studio checks ran; findings of both are ordered by
-    line then rule id. RulesError for an unknown language or a missing ruleset.
+    line then rule id. `style=False` leaves out the Studio style checks only. RulesError for an unknown language
+    or a missing ruleset.
     """
     ruleset_language(language)
     if language not in STUDIO_SOURCE_LANGUAGES or studio is None:
@@ -417,7 +421,7 @@ def check_all(ruleset: dict | None, studio: dict | None, code: str, language: st
             raise RulesError(MISSING_GOSU_RULESET if language in STUDIO_SOURCE_LANGUAGES else MISSING_RULESET)
         return check_code(ruleset, code, language, product=product, path=path)
     assurance = check_code(ruleset, code, language, product=product, path=path) if ruleset else None
-    findings = (assurance["findings"] if assurance else []) + studio_findings(studio, code)
+    findings = (assurance["findings"] if assurance else []) + studio_findings(studio, code, style=style)
     return {
         "ruleset_version": assurance["ruleset_version"] if assurance else None, "studio_version": studio.get("version"),
         "findings": _ordered(findings), "limits": " ".join(part for part in (assurance and assurance["limits"], STUDIO_LIMITS) if part),

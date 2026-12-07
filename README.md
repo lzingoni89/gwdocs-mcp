@@ -63,7 +63,7 @@ Each release of the Guidewire Cloud Assurances IntelliJ plugin is imported as a 
 ```bash
 .venv/Scripts/gwdocs.exe rules import "CloudAssurancesPlugin-Java-<version>.zip"
 .venv/Scripts/gwdocs.exe rules list            # --json for details
-.venv/Scripts/gwdocs.exe rules check src/main/java/Foo.java --product IntegrationGateway   # --language java|gosu, --json
+.venv/Scripts/gwdocs.exe rules check src/main/java/Foo.java --product IntegrationGateway   # --language java|gosu, --no-style, --json
 ```
 
 The import reads the plugin's resource files (`plugin.xml`, inspection descriptions, message bundle,
@@ -165,7 +165,10 @@ method names of the inspection's `patterns` (a rule whose needed names are missi
 | XT-019 | `private_var_name` | a field declared without `public`, `protected` or `internal` (Gosu fields are private by default; constants and anonymous class fields included) whose name does not start with `_` |
 
 The last three are optional style conventions that the plugin ships disabled and that need no `patterns`; they are
-checked whenever the ruleset names them, and the 120-character limit is fixed (the plugin reads its right margin
+checked by default whenever the ruleset names them. On existing code they can add thousands of findings: `rules check
+--no-style` (MCP `check_code` with `style: false`; default `true`) leaves out these three and only them, while the
+other Studio checks and the Cloud Assurance checks run as before. `list_assurance_rules` marks them with
+`style: true`. The 120-character limit is fixed (the plugin reads its right margin
 from the IDE settings). When an inspection has no message of its own, the finding's message is its title. A
 library imported before these checks existed lists the three inspections as not checked: after upgrading, import
 the application directory again (`gwdocs rules import C:/gw/<app>`). Measured against a Guidewire Studio run over
@@ -199,7 +202,9 @@ Tools: `search_docs`, `get_section`, `get_page`, `get_toc`, `list_documents`, `g
 Assurance rules and Studio inspections `list_assurance_rules`, `check_code`, `lookup_internal_api`,
 `get_gosu_conventions`, `lookup_gosu_error` and `validate_metadata` (they read the rulesets of `GWDOCS_HOME` and work without a
 documentation index). `list_assurance_rules` with `language="gosu"` adds a `studio` section (version and each
-inspection with whether it is `checked`); `get_gosu_conventions` returns the `version` and `conventions` of the
+inspection with whether it is `checked`, plus `style: true` on the three style inspections); `check_code(code,
+language, product, path, style=true)` runs those style checks unless `style` is `false` (for existing code where only
+defects matter); `get_gosu_conventions` returns the `version` and `conventions` of the
 current Studio ruleset. `lookup_gosu_error(text, limit=10)` interprets a Gosu compile error: `text` is a message key
 or the message as Studio or the build prints it (a `Foo.gs:12: error: ` prefix may stay), and the result
 `{version, text, matches: [{key, message}], truncated}` lists the exact key, then the catalog templates the message

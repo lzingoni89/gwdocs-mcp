@@ -482,6 +482,50 @@ def test_the_style_checks_leave_the_other_findings_and_java_unchanged(assurance)
     assert [finding["rule_id"] for finding in check_code(assurance, java, "java")["findings"]] == ["JPD-001"]
 
 
+STYLE_SAMPLE = "uses com.example.jdbc.Driver\n\nclass Example {\n  var count = new Date();\n  // " + "x" * 126 + "\n}\n"
+
+
+def test_style_false_leaves_out_only_the_three_style_checks(assurance):
+    jdbc = {**JDBC, "line": 1, "match": "com.example.jdbc.Driver"}
+    new_date = hit("EX-101", 4, "new Date()", "Example: Date ignores the clock")
+    assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu") == {
+        "ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}",
+        "findings": [
+            jdbc, new_date, hit("EX-121", 4, ";", "Example rule EX-121"),
+            hit("EX-123", 4, "count", "Example: prefix count with an underscore"), hit("EX-122", 5, "131/120", "Example rule EX-122"),
+        ],
+    }
+    assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu", style=False) == {
+        "ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}", "findings": [jdbc, new_date],
+    }
+    assert check_all(None, STYLED, STYLE_SAMPLE, "gosu", style=False) == {
+        "ruleset_version": None, "studio_version": "7.7.7", "limits": STUDIO_LIMITS, "findings": [new_date],
+    }
+    assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu", style=True) == check_all(assurance, STYLED, STYLE_SAMPLE, "gosu")
+    assert studio_findings(STYLED, STYLE_SAMPLE, style=False) == studio_findings(STUDIO, STYLE_SAMPLE) == [new_date]
+    assert check_all(assurance, STYLED, GOSU, "gosu", style=False) == check_all(assurance, STUDIO, GOSU, "gosu")
+    with pytest.raises(TypeError):
+        check_all(assurance, STYLED, STYLE_SAMPLE, "gosu", None, None, False)
+    with pytest.raises(TypeError):
+        studio_findings(STYLED, STYLE_SAMPLE, False)
+
+
+def test_style_false_leaves_java_unchanged(assurance):
+    java = "import com.example.jdbc.Driver;\n\nclass A {\n    private int count = 1;\n    Object d = new Date();\n" + "    // " + "x" * 130 + "\n}\n"
+    assert check_all(assurance, STYLED, java, "java", style=False) == check_all(assurance, STYLED, java, "java") == check_code(assurance, java, "java")
+
+
+def test_studio_summary_marks_only_the_style_checks_with_style():
+    rules = studio_summary(STYLED)["rules"]
+    assert [item["id"] for item in rules if "style" in item] == ["EX-121", "EX-122", "EX-123"]
+    assert rules[-3] == {
+        "id": "EX-121", "title": "Example rule EX-121", "group": "Example general", "language": "Gosu", "level": "WARNING",
+        "enabled_by_default": True, "description": "Reports example EX-121.", "checked": True, "style": True,
+    }
+    assert all(item["style"] is True for item in rules[-3:])
+    assert rules[0] == studio_summary(STUDIO)["rules"][0] and "style" not in rules[0]
+
+
 def test_gosu_without_either_ruleset_names_both_imports():
     with pytest.raises(RulesError) as error:
         check_all(None, None, GOSU, "gosu")
@@ -588,6 +632,80 @@ def test_rules_check_help_names_the_studio_checks(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
     assert "Check a Java or Gosu file" in out and "Studio" in out
+
+
+def test_rules_check_help_describes_no_style(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["rules", "check", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert exit_info.value.code == 0
+    assert ("--no-style leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, "
+            "XT-019 private field name), which are on by default") in out
+
+
+STYLED_GOSU = "var d = new Date();\nvar e = 1;\n"
+SEMICOLON = "INFO  XT-009  Example semicolon"
+NEW_DATE_LINE = "WARNING  XT-026  Use the example date utility"
+NEW_DATE_FINDING = {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 1, "match": "new Date()",
+                    "message": "Use the example date utility"}
+
+
+def semicolon_finding(line: int) -> dict:
+    return {"rule_id": "XT-009", "standard": None, "level": "INFO", "line": line, "match": ";", "message": "Example semicolon"}
+
+
+def as_json(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def test_rules_check_no_style_leaves_out_the_style_findings(library, tmp_path, capsys):
+    import_studio(studio_dir(tmp_path / "app"), library)
+    path = source(tmp_path / "src", "Styled.gs", STYLED_GOSU)
+
+    assert run(capsys, "rules", "check", str(path)) == (
+        1, f"{path}:1  {SEMICOLON}\n{path}:1  {NEW_DATE_LINE}\n{path}:2  {SEMICOLON}\n", "")
+    assert run(capsys, "rules", "check", str(path), "--no-style") == (1, f"{path}:1  {NEW_DATE_LINE}\n", "")
+    result = {"ruleset_version": None, "studio_version": "7.7.7", "findings": [], "limits": STUDIO_LIMITS}
+    assert run(capsys, "rules", "check", str(path), "--json") == (
+        1, as_json({**result, "findings": [semicolon_finding(1), NEW_DATE_FINDING, semicolon_finding(2)]}), "")
+    assert run(capsys, "rules", "check", str(path), "--json", "--no-style") == (1, as_json({**result, "findings": [NEW_DATE_FINDING]}), "")
+
+
+def test_rules_check_no_style_on_only_style_findings_prints_what_a_clean_file_prints(library, tmp_path, capsys):
+    import_studio(studio_dir(tmp_path / "app"), library)
+    path = source(tmp_path / "src", "Semi.gs", "var e = 1;\n")
+    clean = source(tmp_path / "src", "Clean.gs", "var e = 1\n")
+
+    assert run(capsys, "rules", "check", str(path)) == (1, f"{path}:1  {SEMICOLON}\n", "")
+    assert run(capsys, "rules", "check", str(path), "--no-style") == run(capsys, "rules", "check", str(clean)) == (0, "no findings\n", "")
+    clean_json = run(capsys, "rules", "check", str(clean), "--json")
+    assert run(capsys, "rules", "check", str(path), "--json", "--no-style") == clean_json
+    assert clean_json == (0, as_json({"ruleset_version": None, "studio_version": "7.7.7", "findings": [], "limits": STUDIO_LIMITS}), "")
+
+
+def test_rules_check_default_output_is_unchanged_and_java_ignores_no_style(library, tmp_path, capsys):
+    import_plugin(plugin_zip(tmp_path / "zip"), library)
+    import_studio(studio_dir(tmp_path / "app"), library)
+    gosu = source(tmp_path / "src", "Styled.gs", "uses com.example.jdbc.Driver\n" + STYLED_GOSU)
+    java = source(tmp_path / "src", "Repo.java", "import com.example.jdbc.Driver;\n\nclass Repo {\n    private int count = 1;\n}\n")
+
+    assert run(capsys, "rules", "check", str(gosu)) == (1, (
+        f"{gosu}:1  ERROR  JPD-001  JDBC is not allowed\n"
+        f"{gosu}:2  {SEMICOLON}\n{gosu}:2  {NEW_DATE_LINE}\n{gosu}:3  {SEMICOLON}\n"
+    ), "")
+    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver",
+            "message": "JDBC is not allowed"}
+    assert run(capsys, "rules", "check", str(gosu), "--json") == (1, as_json({
+        "ruleset_version": "9.9.9", "studio_version": "7.7.7",
+        "findings": [jdbc, semicolon_finding(2), {**NEW_DATE_FINDING, "line": 2}, semicolon_finding(3)],
+        "limits": f"{LIMITS} {STUDIO_LIMITS}",
+    }), "")
+
+    java_text = (1, f"{java}:1  ERROR  JPD-001  JDBC is not allowed\n", "")
+    assert run(capsys, "rules", "check", str(java)) == run(capsys, "rules", "check", str(java), "--no-style") == java_text
+    java_json = run(capsys, "rules", "check", str(java), "--json")
+    assert run(capsys, "rules", "check", str(java), "--json", "--no-style") == java_json
+    assert java_json == (1, as_json({"ruleset_version": "9.9.9", "findings": [jdbc], "limits": LIMITS}), "")
 
 
 # --- Gosu compiler messages ------------------------------------------------------------------------

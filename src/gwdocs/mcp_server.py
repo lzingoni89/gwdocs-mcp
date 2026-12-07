@@ -81,10 +81,11 @@ before writing Gosu, also call get_gosu_conventions once and follow its Guidewir
 templates and file templates. After writing the code, call check_code and fix its findings (lookup_internal_api \
 gives replacements for internal APIs) before presenting it. check_code is a text check of imports and qualified \
 names, not the Cloud Assurances plugin itself; on Gosu it also reports Guidewire Studio inspection ids (XT-...) \
-from text patterns without type information. To interpret a Gosu compile error from Studio or the build, call \
-lookup_gosu_error with its message or key. Before presenting generated entity or typelist metadata (.eti, .etx, .tti, \
-.ttx), call validate_metadata and fix its errors; it checks the structure against the Guidewire Studio schema, not \
-references to other entities or typelists.\
+from text patterns without type information; pass style=false to check_code to leave out its three Studio style \
+checks when checking existing code where only defects matter, and keep them on for code you generate. To \
+interpret a Gosu compile error from Studio or the build, call lookup_gosu_error with its message or key. Before \
+presenting generated entity or typelist metadata (.eti, .etx, .tti, .ttx), call validate_metadata and fix its \
+errors; it checks the structure against the Guidewire Studio schema, not references to other entities or typelists.\
 """
 
 MISSING_INDEX = (
@@ -411,11 +412,13 @@ class RulesService:
             summary["studio"] = studio_summary(studio)
         return summary
 
-    def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None) -> dict:
+    def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None,
+                   style: bool = True) -> dict:
         ruleset, studio = self._rulesets(language)
         products = normalize_products([product]) if product else []
         try:
-            return check_all(ruleset, studio, code, language, product=products[0] if products else None, path=path or None)
+            return check_all(ruleset, studio, code, language, product=products[0] if products else None, path=path or None,
+                             style=style)
         except RulesError as exc:
             raise ToolError(str(exc)) from None
 
@@ -564,7 +567,8 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         title, standard, level, description, products it applies to (empty = all), whether check_code checks it,
         and pattern counts. Reference rules (id + title) are named but not checked. For language='gosu' with an
         imported Guidewire Studio ruleset, a `studio` section adds the Studio inspections (id, title, group,
-        language, level, enabled_by_default, description, checked). Call it before writing Guidewire Java or Gosu
+        language, level, enabled_by_default, description, checked, and `style: true` on the style inspections
+        check_code leaves out with style=false). Call it before writing Guidewire Java or Gosu
         code; look up internal-API replacements with lookup_internal_api.
         """
         return _json(rules.list_assurance_rules(language))
@@ -576,6 +580,10 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         product: Annotated[str | None, Field(description="The product the code is for, e.g. 'IntegrationGateway' or "
                                                          "'PolicyCenter'; rules of other products are skipped.")] = None,
         path: Annotated[str | None, Field(description="The file path, if any; file-system rules skip paths under /src/test/.")] = None,
+        style: Annotated[bool, Field(description="Run the Guidewire Studio style checks on Gosu (XT-009 redundant semicolon, "
+                                                 "XT-005 line length, XT-019 private field name). Default true: keep it on "
+                                                 "for code you generate. Set false when checking existing code where only "
+                                                 "defects matter; the other checks are not affected.")] = True,
     ) -> TextContent:
         """Check Guidewire Java or Gosu code against the current Cloud Assurance ruleset and, for Gosu, the
         Guidewire Studio inspections of the current Studio ruleset.
@@ -583,9 +591,10 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         Returns the ruleset version (`studio_version` too when the Studio inspections ran), findings (rule_id,
         standard, level, line, match, message and, when known, replacement; Studio findings carry inspection ids
         such as XT-026) and `limits`: text checks of imports, qualified names and call patterns, not the plugins'
-        type analysis. Run it on generated code and fix the findings before presenting it.
+        type analysis. Run it on generated code and fix the findings before presenting it. style=false leaves out
+        the Studio style checks (for existing code where only defects matter).
         """
-        return _json(rules.check_code(code, language, product, path))
+        return _json(rules.check_code(code, language, product, path, style))
 
     @server.tool(annotations=read_only)
     def lookup_internal_api(

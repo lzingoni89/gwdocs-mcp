@@ -151,7 +151,10 @@ async def test_server_lists_its_tools_with_typed_schemas_and_instructions(server
     assert tools["get_page"].input_schema["properties"]["page"]["type"] == "integer"
     assert all(tool.description for tool in tools.values())
     assert tools["check_code"].input_schema["required"] == ["code", "language"]
-    assert set(tools["check_code"].input_schema["properties"]) == {"code", "language", "product", "path"}
+    assert set(tools["check_code"].input_schema["properties"]) == {"code", "language", "product", "path", "style"}
+    style = tools["check_code"].input_schema["properties"]["style"]
+    assert (style["type"], style["default"]) == ("boolean", True)
+    assert "existing code" in style["description"] and "generate" in style["description"]
     assert tools["lookup_internal_api"].input_schema["required"] == ["symbol"]
     assert "required" not in tools["list_assurance_rules"].input_schema
     assert all(tools[name].annotations.read_only_hint for name in RULE_TOOLS)
@@ -522,6 +525,42 @@ async def test_list_assurance_rules_for_gosu_adds_the_studio_section(studio_libr
     }
     assert [(rule["id"], rule["checked"]) for rule in studio["rules"]] == [
         ("XT-026", True), ("XT-009", True), ("XT-030", True), ("GS-002", False)]
+
+
+SEMICOLON = {"rule_id": "XT-009", "standard": None, "level": "INFO", "line": 1, "match": ";", "message": "Example semicolon"}
+
+
+async def test_check_code_with_style_false_leaves_out_the_style_findings(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    code = "var d = new Date();\nvar e = 1;\n"
+    result = {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}"}
+    async with Client(server) as client:
+        omitted = payload(await client.call_tool("check_code", {"code": code, "language": "gosu"}))
+        on = payload(await client.call_tool("check_code", {"code": code, "language": "gosu", "style": True}))
+        off = payload(await client.call_tool("check_code", {"code": code, "language": "gosu", "style": False}))
+    assert omitted == on == {**result, "findings": [SEMICOLON, {**NEW_DATE, "line": 1}, {**SEMICOLON, "line": 2}]}
+    assert off == {**result, "findings": [{**NEW_DATE, "line": 1}]}
+
+
+async def test_check_code_default_is_unchanged_and_java_ignores_style(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    java = "import com.example.jdbc.Driver;\n\nclass A {\n    private int count = 1;\n}\n"
+    async with Client(server) as client:
+        gosu = payload(await client.call_tool("check_code", {"code": "var d = new Date();\nvar s = \"x;\"\n", "language": "gosu"}))
+        java_on = payload(await client.call_tool("check_code", {"code": java, "language": "java"}))
+        java_off = payload(await client.call_tool("check_code", {"code": java, "language": "java", "style": False}))
+    assert gosu == {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "findings": [SEMICOLON, {**NEW_DATE, "line": 1}],
+                    "limits": f"{LIMITS} {STUDIO_LIMITS}"}
+    assert java_off == java_on and [finding["rule_id"] for finding in java_on["findings"]] == ["JPD-001"]
+
+
+async def test_list_assurance_rules_marks_the_style_inspections(studio_library, index_file, embedder):
+    rules = payload(await call(rules_server_of(studio_library, index_file, embedder), "list_assurance_rules", language="gosu"))["studio"]["rules"]
+    assert [rule["id"] for rule in rules if "style" in rule] == ["XT-009"]
+    assert rules[1] == {
+        "id": "XT-009", "title": "Example semicolon", "group": "Example style", "language": "Gosu", "level": "INFO",
+        "enabled_by_default": False, "description": "Reports a semicolon.", "checked": True, "style": True,
+    }
 
 
 async def test_get_gosu_conventions_returns_the_studio_conventions(studio_library, index_file, embedder):

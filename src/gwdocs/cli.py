@@ -480,7 +480,7 @@ def cmd_rules_check(args) -> int:
     studio = current_ruleset(library, "studio") if language in STUDIO_SOURCE_LANGUAGES else None
     product = normalize_products([args.product])[0] if args.product else None
     text = path.read_text(encoding="utf-8-sig", errors="replace")
-    result = check_all(ruleset, studio, text, language, product=product, path=path.resolve().as_posix())
+    result = check_all(ruleset, studio, text, language, product=product, path=path.resolve().as_posix(), style=args.style)
     findings = result["findings"]
     if args.json:
         _print_json(result)
@@ -625,6 +625,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("file", metavar="FILE", help="the source file")
     q.add_argument("--language", choices=SOURCE_LANGUAGES, help="source language (default: from the extension: .java, .gs/.gsx/.gst)")
     q.add_argument("--product", metavar="P", help="the product the code is for, e.g. IntegrationGateway (rules for other products are skipped)")
+    q.add_argument("--no-style", dest="style", action="store_false",
+                   help="leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, "
+                        "XT-019 private field name), which are on by default")
     q.add_argument("--json", action="store_true", help="print JSON")
     q = rules_command("validate", cmd_rules_validate,
                       "Validate an entity (.eti, .etx, .eto) or typelist (.tti, .ttx, .tix) metadata file against the metadata schema "
