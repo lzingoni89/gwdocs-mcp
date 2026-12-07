@@ -16,6 +16,7 @@ METADATA_KINDS = (ENTITY, TYPELIST)
 METADATA_SCHEMAS = {ENTITY: "datamodel.xsd", TYPELIST: "typelists.xsd"}
 METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST}
 UNEXPANDED_ENTITY = "Entity '{name}' is not expanded: entity references are not resolved"
+DECLARED_ENTITY = "Entity '{name}' is declared: entity declarations are not accepted"
 
 _DECLARED_ENCODING = re.compile(r"""\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']""")
 
@@ -71,7 +72,10 @@ def _bytes(content: str | bytes) -> bytes:
             encoding = codecs.lookup(declared[1]).name
         except LookupError:
             pass
-    return content.encode(encoding, errors="xmlcharrefreplace")
+    try:
+        return content.encode(encoding, errors="xmlcharrefreplace")
+    except LookupError:
+        return content.encode("utf-8")
 
 
 def _error(entry) -> dict:
@@ -81,8 +85,9 @@ def _error(entry) -> dict:
 def validate_metadata(schemas_dir, content: str | bytes, kind: str) -> dict:
     """`{schema, valid, errors: [{line, column, message}]}` of `content` against the schema of `kind` in `schemas_dir`.
 
-    Errors come in document order; malformed XML is the single error of the parser, and an entity reference (never
-    expanded) is an error of its own. Raises RulesError for an unknown kind or an uncompilable schema, and MissingSchemaError for a missing one.
+    Errors come in document order; malformed XML is the single error of the parser, an entity reference (never
+    expanded) is an error of its own, and so is an entity declaration (the parser expands internal entities inside
+    attribute values). Raises RulesError for an unknown kind or an uncompilable schema, and MissingSchemaError for a missing one.
     """
     from lxml import etree
 
@@ -102,6 +107,11 @@ def validate_metadata(schemas_dir, content: str | bytes, kind: str) -> dict:
         if references:
             errors = [{"line": node.sourceline or node.getparent().sourceline, "column": 0, "message": UNEXPANDED_ENTITY.format(name=node.name)}
                       for node in references]
+            return {"schema": name, "valid": False, "errors": errors}
+        subset = document.getroottree().docinfo.internalDTD
+        declared = [entity.name for entity in subset.iterentities()] if subset is not None else []
+        if declared:
+            errors = [{"line": 1, "column": 0, "message": DECLARED_ENTITY.format(name=entity)} for entity in declared]
             return {"schema": name, "valid": False, "errors": errors}
         try:
             valid = schema.validate(document)

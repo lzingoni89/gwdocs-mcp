@@ -341,8 +341,10 @@ def _gosu_errors(gosu: _Plugin, warnings: list[str]) -> dict[str, str]:
 def _schemas(studio: _Plugin, warnings: list[str]) -> dict[str, bytes]:
     """`{file name: bytes}` of the `*.xsd` files directly in the metadata directory of the Guidewire Studio plugin jars;
     only plain file names are kept, so they can be written as files."""
-    entries = [entry for entry in studio.files
-               if PurePosixPath(entry).parent.as_posix() == METADATA_DIR and _SCHEMA_NAME.fullmatch(PurePosixPath(entry).name)]
+    found = sorted(entry for entry in studio.files
+                   if PurePosixPath(entry).parent.as_posix() == METADATA_DIR and entry.endswith(SCHEMA_SUFFIX))
+    entries = [entry for entry in found if _SCHEMA_NAME.fullmatch(PurePosixPath(entry).name)]
+    warnings.extend(f"metadata schema {PurePosixPath(entry).name!r} skipped: unsupported file name" for entry in found if entry not in entries)
     if not entries:
         warnings.append(MISSING_SCHEMAS)
         return {}

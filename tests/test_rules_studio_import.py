@@ -463,3 +463,13 @@ def test_rules_import_help_names_both_sources(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
     assert "Cloud Assurances plugin zip" in out and "Guidewire Studio directory" in out
+
+
+def test_a_metadata_schema_with_an_unusable_file_name_is_a_warning(library, tmp_path, capsys):
+    app = studio_dir(tmp_path / "app", schemas={**SCHEMAS, "common types.xsd": ENTITY_XSD})
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert code == 0 and out.endswith(" warnings=1\n")
+    assert err == "warning: metadata schema 'common types.xsd' skipped: unsupported file name\n"
+    assert sorted(current_ruleset(library, "studio")["schemas"]) == sorted(SCHEMAS)

@@ -136,8 +136,8 @@ and exits 0; otherwise each error prints as `<file>:<line>:<column>: <message>` 
 exits 1 (malformed XML is the single error of the parser). `--json` prints `{version, schema, valid, errors}`. An
 unknown extension without `--kind`, a missing file, no `studio` ruleset, a `studio` ruleset without schemas (imported
 before they were copied: import the application directory again) or a schema missing on disk is an `error: ...` with
-exit 1. The document is parsed without resolving entities (an entity reference is reported, never expanded), loading
-DTDs or touching the network. The check is structural: it does not know whether the entities, typelists or columns a
+exit 1. The document is parsed without resolving entities (an entity reference is reported, never expanded; a document that
+declares entities is rejected), loading DTDs or touching the network. The check is structural: it does not know whether the entities, typelists or columns a
 file references exist, which Guidewire Studio and the build still verify. The schemas are the ones Studio ships for
 editing: some base platform files use attributes they do not declare, so an error on a base `.eti` or on a
 typecode without `desc` may be the schema being stricter than the platform, not a defect in the file.

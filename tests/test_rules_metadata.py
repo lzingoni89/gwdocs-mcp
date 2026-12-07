@@ -256,3 +256,21 @@ def test_rules_help_names_the_validate_command(capsys):
     assert exit_info.value.code == 0
     assert all(text in out for text in (".eti", ".etx", ".eto", ".tti", ".ttx", ".tix", "datamodel.xsd", "typelists.xsd", "--kind {entity,typelist}"))
     assert "structure" in out
+
+
+def test_an_unsupported_declared_encoding_in_text_is_one_error(schemas_dir):
+    content = '<?xml version="1.0" encoding="base64"?><entity name="A"/>'
+
+    result = validate_metadata(schemas_dir, content, "entity")
+
+    assert result == {"schema": "datamodel.xsd", "valid": False,
+                      "errors": [{"line": 1, "column": 38, "message": "Unsupported encoding base64"}]}
+
+
+def test_an_internal_entity_used_in_an_attribute_is_reported(schemas_dir):
+    content = '<!DOCTYPE entity [<!ENTITY example "Blue">]>\n<entity name="&example;"/>'
+
+    result = validate_metadata(schemas_dir, content, "entity")
+
+    assert result == {"schema": "datamodel.xsd", "valid": False,
+                      "errors": [{"line": 1, "column": 0, "message": "Entity 'example' is declared: entity declarations are not accepted"}]}
