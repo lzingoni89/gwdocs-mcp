@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 
 import pytest
-from test_rules_studio_import import SCHEMAS, VERSION, run, studio_dir
+from test_rules_studio_import import APP_VERSION, OTHER_PCF_XSD, PCF_PRODUCT, PCF_XSD, SCHEMAS, VERSION, pcf_app, run, studio_dir
 
 from gwdocs import cli
 from gwdocs.rules import RulesError, import_studio, metadata_kind, validate_metadata
+from gwdocs.rules import metadata as metadata_module
 
 VALID_ENTITY = '<?xml version="1.0"?>\n<entity name="Example">\n  <column name="Code"/>\n</entity>\n'
 INVALID_ENTITY = '<?xml version="1.0"?>\n<entity>\n  <column/>\n  <other/>\n</entity>\n'
@@ -63,7 +64,7 @@ def metadata_file(tmp_path, name: str, text: str) -> Path:
 @pytest.mark.parametrize(("name", "kind"), [
     ("Example.eti", "entity"), ("Example.etx", "entity"), ("Example.eto", "entity"), ("Example.ETX", "entity"),
     ("Example.tti", "typelist"), ("Example.ttx", "typelist"), ("Example.tix", "typelist"),
-    ("Example.xml", None), ("Example.gs", None), ("Example", None),
+    ("Example.xml", None), ("Example.gs", None), ("Example", None), ("Example.pcf", "pcf"), ("Example.PCF", "pcf"),
 ])
 def test_metadata_kind_follows_the_extension(name, kind):
     assert metadata_kind(Path("config") / name) == kind
@@ -139,7 +140,7 @@ def test_an_internal_entity_is_not_expanded_either(schemas_dir):
 
 
 def test_an_unknown_kind_or_a_missing_schema_is_an_error(schemas_dir):
-    with pytest.raises(RulesError, match="unknown metadata kind 'view'; expected entity or typelist"):
+    with pytest.raises(RulesError, match="unknown metadata kind 'view'; expected entity, typelist or pcf"):
         validate_metadata(schemas_dir, VALID_ENTITY, "view")
     (schemas_dir / "typelists.xsd").unlink()
     with pytest.raises(RulesError, match="metadata schema typelists.xsd not found"):
@@ -205,7 +206,7 @@ def test_rules_validate_needs_a_known_extension_or_kind_and_an_existing_file(stu
     missing = tmp_path / "Missing.eti"
 
     assert run(capsys, "rules", "validate", str(xml)) == (
-        1, "", f"error: {xml}: cannot tell the metadata kind from the extension; pass --kind entity or --kind typelist\n")
+        1, "", f"error: {xml}: cannot tell the metadata kind from the extension; pass --kind entity, --kind typelist or --kind pcf\n")
     assert run(capsys, "rules", "validate", str(missing)) == (1, "", f"error: {missing}: not found\n")
 
 
@@ -254,8 +255,9 @@ def test_rules_help_names_the_validate_command(capsys):
         cli.main(["rules", "validate", "--help"])
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
-    assert all(text in out for text in (".eti", ".etx", ".eto", ".tti", ".ttx", ".tix", "datamodel.xsd", "typelists.xsd", "--kind {entity,typelist}"))
+    assert all(text in out for text in (".eti", ".etx", ".eto", ".tti", ".ttx", ".tix", "datamodel.xsd", "typelists.xsd", "--kind {entity,typelist,pcf}"))
     assert "structure" in out
+    assert all(text in out for text in (".pcf", "pcf.xsd", "--product P", "widget ids"))
 
 
 def test_an_unsupported_declared_encoding_in_text_is_one_error(schemas_dir):
@@ -297,3 +299,128 @@ def test_an_unpaired_surrogate_is_an_error_and_never_raises(schemas_dir, encodin
     result = validate_metadata(schemas_dir, content, "entity")
 
     assert result["valid"] is False and len(result["errors"]) == 1 and result["errors"][0]["line"] == 1
+
+
+# --- PCF -----------------------------------------------------------------------------------------
+
+VALID_PCF = '<?xml version="1.0"?>\n<PCF xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../pcf.xsd">\n  <Page id="ExamplePage"/>\n</PCF>\n'
+INVALID_PCF = '<?xml version="1.0"?>\n<PCF>\n  <Page/>\n  <Other/>\n</PCF>\n'
+PCF_ERRORS = [
+    {"line": 3, "column": 0, "message": "Element 'Page': The attribute 'id' is required but missing."},
+    {"line": 4, "column": 0, "message": "Element 'Other': This element is not expected. Expected is ( Page )."},
+]
+NO_PCF_SCHEMA = ("no PCF schema imported into {library}; import an application directory with "
+                 "`gwdocs rules import <application directory>`")
+SEVERAL_PCF = "PCF schemas are imported for several products (ExampleCenter, OtherCenter); pass the product"
+UNKNOWN_PCF = "no PCF schema imported for product 'Nowhere'; imported products: ExampleCenter, OtherCenter"
+
+
+@pytest.fixture
+def pcf_library(library, tmp_path) -> Path:
+    import_studio(pcf_app(tmp_path / "app"), library)
+    return library
+
+
+@pytest.fixture
+def two_pcf_library(pcf_library, tmp_path) -> Path:
+    import_studio(pcf_app(tmp_path / "other", product="OtherCenter", code="ot", app_version=None, xsd=OTHER_PCF_XSD), pcf_library)
+    return pcf_library
+
+
+def test_validate_metadata_checks_pcf_against_pcf_xsd(tmp_path):
+    directory = tmp_path / "pcf"
+    directory.mkdir()
+    (directory / "pcf.xsd").write_text(PCF_XSD, encoding="utf-8")
+
+    assert validate_metadata(directory, VALID_PCF, "pcf") == {"schema": "pcf.xsd", "valid": True, "errors": []}
+    assert validate_metadata(directory, INVALID_PCF, "pcf") == {"schema": "pcf.xsd", "valid": False, "errors": PCF_ERRORS}
+    assert (str(directory / "pcf.xsd") in metadata_module._compiled)
+
+
+def test_rules_validate_checks_a_pcf_file_against_the_only_imported_product(pcf_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+    invalid = metadata_file(tmp_path, "Broken.pcf", INVALID_PCF)
+
+    assert run(capsys, "rules", "validate", str(path)) == (0, f"{path}: valid (schema pcf.xsd, {PCF_PRODUCT} {APP_VERSION})\n", "")
+    code, out, err = run(capsys, "rules", "validate", str(invalid))
+    assert (code, err) == (1, "")
+    assert out.splitlines() == [f"{invalid}:{error['line']}:{error['column']}: {error['message']}" for error in PCF_ERRORS]
+    code, out, err = run(capsys, "rules", "validate", str(invalid), "--json")
+    assert (code, err) == (1, "")
+    assert json.loads(out) == {"product": PCF_PRODUCT, "schema": "pcf.xsd", "valid": False, "errors": PCF_ERRORS}
+    assert list(json.loads(out)) == ["product", "schema", "valid", "errors"]
+
+
+def test_rules_validate_kind_pcf_overrides_the_extension(pcf_library, tmp_path, capsys):
+    xml = metadata_file(tmp_path, "ExamplePage.xml", VALID_PCF)
+
+    assert run(capsys, "rules", "validate", str(xml), "--kind", "pcf", "--json") == (
+        0, json.dumps({"product": PCF_PRODUCT, "schema": "pcf.xsd", "valid": True, "errors": []}, indent=2) + "\n", "")
+
+
+def test_rules_validate_pcf_needs_the_product_when_several_are_imported(two_pcf_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+
+    assert run(capsys, "rules", "validate", str(path)) == (1, "", f"error: {SEVERAL_PCF}\n")
+    assert run(capsys, "rules", "validate", str(path), "--product", "Nowhere") == (1, "", f"error: {UNKNOWN_PCF}\n")
+    assert run(capsys, "rules", "validate", str(path), "--product", "ExampleCenter") == (
+        0, f"{path}: valid (schema pcf.xsd, ExampleCenter {APP_VERSION})\n", "")
+    assert run(capsys, "rules", "validate", str(path), "--product", "examplecenter")[0] == 0
+    code, out, err = run(capsys, "rules", "validate", str(path), "--product", "OtherCenter")
+    assert (code, err) == (1, "")
+    assert out.splitlines()[0] == f"{path}:3:0: Element 'Page': This element is not expected. Expected is ( Popup )."
+    popup = metadata_file(tmp_path, "ExamplePopup.pcf", VALID_PCF.replace("Page", "Popup"))
+    assert run(capsys, "rules", "validate", str(popup), "--product", "OtherCenter") == (
+        0, f"{popup}: valid (schema pcf.xsd, OtherCenter)\n", "")
+
+
+def test_rules_validate_pcf_without_a_pcf_schema_asks_to_import_an_application(studio_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+
+    assert run(capsys, "rules", "validate", str(path)) == (
+        1, "", f"error: {NO_PCF_SCHEMA.format(library=studio_library.resolve())}\n")
+    assert run(capsys, "rules", "validate", str(path), "--product", PCF_PRODUCT) == (
+        1, "", f"error: {NO_PCF_SCHEMA.format(library=studio_library.resolve())}\n")
+
+
+def test_rules_validate_pcf_does_not_need_the_studio_ruleset(pcf_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+    for item in (pcf_library / "rules" / "studio").rglob("*"):
+        if item.is_file():
+            item.unlink()
+
+    assert run(capsys, "rules", "validate", str(path))[0] == 0
+
+
+def test_rules_validate_pcf_with_a_schema_missing_on_disk_is_an_error(pcf_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+    directory = pcf_library.resolve() / "rules" / "pcf" / PCF_PRODUCT
+    (directory / "pcf.xsd").unlink()
+
+    assert run(capsys, "rules", "validate", str(path)) == (
+        1, "", f"error: metadata schema pcf.xsd not found in {directory}; import the application directory again with "
+               "`gwdocs rules import <application directory>`\n")
+
+
+def test_a_pcf_document_is_parsed_without_expanding_entities(pcf_library, tmp_path, capsys):
+    path = metadata_file(tmp_path, "Entity.pcf", external_entity(tmp_path, '<PCF>\n  &xxe;</PCF>'))
+
+    code, out, err = run(capsys, "rules", "validate", str(path), "--json")
+
+    assert (code, err) == (1, "")
+    assert json.loads(out)["errors"] == [{"line": 4, "column": 0, "message": "Entity 'xxe' is not expanded: entity references are not resolved"}]
+    assert SECRET not in out
+
+
+def test_entity_and_typelist_validation_ignore_the_product(two_pcf_library, tmp_path, capsys):
+    entity = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
+    typelist = metadata_file(tmp_path, "Example.tti", INVALID_TYPELIST)
+
+    for path in (entity, typelist):
+        for extra in ([], ["--json"]):
+            assert run(capsys, "rules", "validate", str(path), "--product", "Nowhere", *extra) == run(capsys, "rules", "validate", str(path), *extra)
+    assert run(capsys, "rules", "validate", str(entity), "--product", "Nowhere") == (
+        0, f"{entity}: valid (schema datamodel.xsd, studio {VERSION})\n", "")
+    code, out, err = run(capsys, "rules", "validate", str(typelist), "--json", "--product", "OtherCenter")
+    assert (code, err) == (1, "")
+    assert out == json.dumps({"version": VERSION, "schema": "typelists.xsd", "valid": False, "errors": TYPELIST_ERRORS}, indent=2) + "\n"

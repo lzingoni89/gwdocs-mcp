@@ -13,7 +13,7 @@ import pytest
 from test_rules_import import class_file, plugin_zip
 
 from gwdocs import cli
-from gwdocs.rules import current_ruleset, import_studio
+from gwdocs.rules import current_ruleset, import_studio, list_pcf_schemas, list_rulesets
 
 VERSION = "7.7.7"
 
@@ -495,3 +495,170 @@ def test_a_metadata_schema_with_an_unusable_file_name_is_a_warning(library, tmp_
     assert code == 0 and out.endswith(" warnings=1\n")
     assert err == "warning: metadata schema 'common types.xsd' skipped: unsupported file name\n"
     assert sorted(current_ruleset(library, "studio")["schemas"]) == sorted(SCHEMAS)
+
+
+# --- PCF schema per product ----------------------------------------------------------------------
+
+PCF_PRODUCT, PCF_CODE, APP_VERSION = "ExampleCenter", "ex", "1.2.3.4"
+PCF_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="PCF">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Page" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+"""
+OTHER_PCF_XSD = PCF_XSD.replace('name="Page"', 'name="Popup"')
+PCF_LINE = f"pcf/{PCF_PRODUCT}  imported  schema=pcf.xsd\n"
+STUDIO_LINE = f"studio/{VERSION}  imported  rules=4 reference_rules=0 internal_api=0 warnings=0\n"
+PCF_NOT_STORED = ("warning: PCF schema modules/pcf.xsd not stored: no valid product.name in "
+                  "modules/configuration/product.properties\n")
+DEFAULT = object()
+
+
+def pcf_app(root: Path, *, product: str = PCF_PRODUCT, code: str = PCF_CODE, app_version: str | None = APP_VERSION,
+            xsd: str | None = PCF_XSD, properties=DEFAULT, **studio) -> Path:
+    """An application directory with Studio plugins, `modules/pcf.xsd` (None: none), the product of
+    `modules/configuration/product.properties` (`properties` replaces its whole text; None: no file) and the
+    `project-version` of `project-version.properties` (None: no file)."""
+    studio_dir(root, **studio)
+    configuration = root / "modules" / "configuration"
+    configuration.mkdir(parents=True, exist_ok=True)
+    if xsd is not None:
+        (root / "modules" / "pcf.xsd").write_bytes(xsd.encode("utf-8"))
+    if properties is DEFAULT:
+        properties = f"# Example\nproduct.name={product}\nproduct.code={code}\nproduct.majorversion=1\n"
+    if properties is not None:
+        (configuration / "product.properties").write_bytes(properties.encode("utf-8"))
+    if app_version is not None:
+        (root / "project-version.properties").write_bytes(f"commit=abc\nproject-version={app_version}\nother=1\n".encode())
+    return root
+
+
+def pcf_dir(library: Path, product: str = PCF_PRODUCT) -> Path:
+    return library / "rules" / "pcf" / product
+
+
+def test_importing_an_application_directory_stores_its_pcf_schema_per_product(library, tmp_path, capsys):
+    app = pcf_app(tmp_path / "app")
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert (code, err) == (0, "")
+    assert out == STUDIO_LINE + PCF_LINE
+    assert tree(library / "rules" / "pcf") == ["ExampleCenter", "ExampleCenter/pcf.xsd", "ExampleCenter/schema.json"]
+    assert (pcf_dir(library) / "pcf.xsd").read_bytes() == PCF_XSD.encode("utf-8")
+    schema = json.loads((pcf_dir(library) / "schema.json").read_text(encoding="utf-8"))
+    assert set(schema) == {"schema", "product", "product_code", "app_version", "sha256", "imported_at"}
+    assert (schema["schema"], schema["product"], schema["product_code"], schema["app_version"], schema["sha256"]) == (
+        1, PCF_PRODUCT, PCF_CODE, APP_VERSION, sha256(PCF_XSD))
+    assert schema["imported_at"]
+    assert tree(library / "rules" / "studio") == [
+        VERSION, f"{VERSION}/ruleset.json", f"{VERSION}/schemas", f"{VERSION}/schemas/datamodel.xsd",
+        f"{VERSION}/schemas/typecode.xsd", f"{VERSION}/schemas/typelists.xsd",
+    ]
+
+
+def test_reimporting_an_application_replaces_its_pcf_schema_and_keeps_the_time_while_unchanged(library, tmp_path, capsys):
+    app = pcf_app(tmp_path / "app")
+    import_studio(app, library, now="2001-01-01T00:00:00+00:00")
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert (code, err) == (0, "") and out.endswith(f"pcf/{PCF_PRODUCT}  reimported  schema=pcf.xsd\n")
+    assert json.loads((pcf_dir(library) / "schema.json").read_text(encoding="utf-8"))["imported_at"] == "2001-01-01T00:00:00+00:00"
+    changed = pcf_app(tmp_path / "changed", xsd=OTHER_PCF_XSD, app_version="1.2.3.5")
+    result = import_studio(changed, library, now="2002-02-02T00:00:00+00:00")
+    assert (result["pcf"]["status"], result["pcf_warnings"]) == ("reimported", [])
+    schema = json.loads((pcf_dir(library) / "schema.json").read_text(encoding="utf-8"))
+    assert (schema["imported_at"], schema["app_version"], schema["sha256"]) == ("2002-02-02T00:00:00+00:00", "1.2.3.5", sha256(OTHER_PCF_XSD))
+    assert (pcf_dir(library) / "pcf.xsd").read_bytes() == OTHER_PCF_XSD.encode("utf-8")
+    assert tree(library / "rules" / "pcf") == ["ExampleCenter", "ExampleCenter/pcf.xsd", "ExampleCenter/schema.json"]
+
+
+def test_each_application_keeps_its_own_pcf_schema(library, tmp_path, capsys):
+    run(capsys, "rules", "import", str(pcf_app(tmp_path / "one")))
+
+    code, out, err = run(capsys, "rules", "import", str(pcf_app(tmp_path / "two", product="OtherCenter", code="ot", xsd=OTHER_PCF_XSD)))
+
+    assert (code, err) == (0, "")
+    assert out == f"studio/{VERSION}  reimported  rules=4 reference_rules=0 internal_api=0 warnings=0\npcf/OtherCenter  imported  schema=pcf.xsd\n"
+    assert tree(library / "rules" / "pcf") == [
+        "ExampleCenter", "ExampleCenter/pcf.xsd", "ExampleCenter/schema.json", "OtherCenter", "OtherCenter/pcf.xsd", "OtherCenter/schema.json"]
+    assert (pcf_dir(library, "ExampleCenter") / "pcf.xsd").read_bytes() == PCF_XSD.encode("utf-8")
+    assert (pcf_dir(library, "OtherCenter") / "pcf.xsd").read_bytes() == OTHER_PCF_XSD.encode("utf-8")
+    assert [(item["product"], item["product_code"]) for item in list_pcf_schemas(library)] == [("ExampleCenter", "ex"), ("OtherCenter", "ot")]
+
+
+@pytest.mark.parametrize("inner", ["studio", "studio/plugins"])
+def test_the_studio_and_plugins_directories_import_no_pcf_schema(library, tmp_path, capsys, inner):
+    app = pcf_app(tmp_path / "app")
+
+    assert run(capsys, "rules", "import", str(app / inner)) == (0, STUDIO_LINE, "")
+    assert not (library / "rules" / "pcf").exists()
+
+
+def test_an_application_without_pcf_xsd_imports_as_before(library, tmp_path, capsys):
+    plain = run(capsys, "rules", "import", str(studio_dir(tmp_path / "plain")))
+    plain_tree = tree(library)
+    with_product = run(capsys, "rules", "import", str(pcf_app(tmp_path / "app", xsd=None)))
+
+    assert plain == (0, STUDIO_LINE, "")
+    assert with_product == (0, STUDIO_LINE.replace("  imported  ", "  reimported  "), "")
+    assert tree(library) == plain_tree and not (library / "rules" / "pcf").exists()
+
+
+@pytest.mark.parametrize("properties", [
+    None, "product.code=ex\n", "product.name=\n", "product.name=Example Center\n", "product.name=../Escape\n",
+    "product.name=a/b\n", "product.name=a\\\\b\n", "product.name=..\n", "product.name=Café\n",
+])
+def test_a_pcf_schema_without_a_usable_product_name_is_a_warning_and_not_stored(library, tmp_path, capsys, properties):
+    app = pcf_app(tmp_path / "app", properties=properties)
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert (code, out, err) == (0, STUDIO_LINE, PCF_NOT_STORED)
+    assert not (library / "rules" / "pcf").exists() and not (library / "Escape").exists()
+    assert current_ruleset(library, "studio")["warnings"] == []
+
+
+def test_a_pcf_schema_without_project_version_has_no_app_version(library, tmp_path, capsys):
+    result = import_studio(pcf_app(tmp_path / "app", app_version=None), library)
+
+    assert result["pcf"]["status"] == "imported" and result["pcf"]["path"] == pcf_dir(library).resolve()
+    assert json.loads((pcf_dir(library) / "schema.json").read_text(encoding="utf-8"))["app_version"] is None
+
+
+def test_a_directory_without_the_inspections_plugin_stores_no_pcf_schema(library, tmp_path, capsys):
+    app = pcf_app(tmp_path / "app", omit=("ij-studio-extras",))
+
+    code, out, err = run(capsys, "rules", "import", str(app))
+
+    assert (code, out) == (1, "") and err.startswith(f"error: {app}: not a Guidewire Studio directory")
+    assert tree(library) is None
+
+
+def test_rules_list_shows_the_pcf_schemas_after_the_rulesets_and_json_is_unchanged(library, tmp_path, capsys):
+    run(capsys, "rules", "import", str(plugin_zip(tmp_path / "zip", "9.9.9")))
+    run(capsys, "rules", "import", str(studio_dir(tmp_path / "plain")))
+    before_json = run(capsys, "rules", "list", "--json")
+    before = run(capsys, "rules", "list")[1].splitlines()
+    import_studio(pcf_app(tmp_path / "one"), library, now="2001-01-01T00:00:00+00:00")
+    import_studio(pcf_app(tmp_path / "two", product="OtherCenter", code="ot", app_version=None), library, now="2002-02-02T00:00:00+00:00")
+
+    code, out, err = run(capsys, "rules", "list")
+
+    assert (code, err) == (0, "")
+    assert out.splitlines() == before + [
+        "PCF schemas:",
+        "PRODUCT        CODE  APP_VERSION  IMPORTED",
+        "ExampleCenter  ex    1.2.3.4      2001-01-01T00:00:00+00:00",
+        "OtherCenter    ot    -            2002-02-02T00:00:00+00:00",
+    ]
+    assert run(capsys, "rules", "list", "--json") == before_json
+    assert [item["language"] for item in list_rulesets(library)] == ["java", "studio"]

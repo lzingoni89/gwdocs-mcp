@@ -1,5 +1,6 @@
 """Guidewire rules: import each Cloud Assurances plugin release and the Guidewire Studio inspections as versioned,
-data-only rulesets, and validate metadata XML against the Studio metadata schemas.
+data-only rulesets, and validate metadata XML against the Studio metadata schemas and PCF files against the PCF schema
+of their application.
 
 Kept free of Docling, torch, SQLite and lxml (loaded only when validating metadata) so the CLI and the MCP server load it cheaply.
 """
@@ -20,6 +21,7 @@ from gwdocs.rules.metadata import (
     METADATA_EXTENSIONS,
     METADATA_KINDS,
     METADATA_SCHEMAS,
+    PCF,
     MissingSchemaError,
     metadata_kind,
     validate_metadata,
@@ -30,7 +32,9 @@ from gwdocs.rules.store import (
     current_ruleset,
     import_plugin,
     import_studio,
+    list_pcf_schemas,
     list_rulesets,
+    pcf_schema,
     read_ruleset,
     rules_dir,
     ruleset_dirs,
@@ -56,6 +60,7 @@ __all__ = [
     "MISSING_GOSU_RULESET",
     "MISSING_RULESET",
     "MissingSchemaError",
+    "PCF",
     "RULESET_SCHEMA",
     "RulesError",
     "SOURCE_LANGUAGES",
@@ -72,11 +77,13 @@ __all__ = [
     "import_plugin",
     "import_studio",
     "language_of",
+    "list_pcf_schemas",
     "list_rulesets",
     "lookup_gosu_error",
     "lookup_internal_api",
     "metadata_kind",
     "parse_plugin",
+    "pcf_schema",
     "read_class_strings",
     "read_properties",
     "read_ruleset",

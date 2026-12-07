@@ -43,6 +43,7 @@ from gwdocs.registry import (
 )
 from gwdocs.rules import (
     METADATA_KINDS,
+    PCF,
     SOURCE_LANGUAGES,
     STUDIO_SOURCE_LANGUAGES,
     MissingSchemaError,
@@ -51,8 +52,10 @@ from gwdocs.rules import (
     import_plugin,
     import_studio,
     language_of,
+    list_pcf_schemas,
     list_rulesets,
     metadata_kind,
+    pcf_schema,
     ruleset_language,
     studio_schemas_dir,
     validate_metadata,
@@ -442,29 +445,37 @@ def cmd_rules_import(args) -> int:
     source = Path(args.source)
     result = import_studio(source, _library(args)) if source.is_dir() else import_plugin(source, _library(args))
     ruleset = result["ruleset"]
-    for warning in ruleset["warnings"]:
+    for warning in [*ruleset["warnings"], *result.get("pcf_warnings", [])]:
         print(f"warning: {warning}", file=sys.stderr)
     print(
         f"{ruleset['language']}/{ruleset['version']}  {result['status']}  rules={len(ruleset['rules'])}"
         f" reference_rules={len(ruleset['reference_rules'])} internal_api={len(ruleset['internal_api'])}"
         f" warnings={len(ruleset['warnings'])}"
     )
+    if result.get("pcf"):
+        print(f"pcf/{result['pcf']['schema']['product']}  {result['pcf']['status']}  schema={PCF_SCHEMA}")
     return 0
 
 
 def cmd_rules_list(args) -> int:
-    rulesets = list_rulesets(_library(args))
+    library = _library(args)
+    rulesets = list_rulesets(library)
     if args.json:
         _print_json(rulesets)
         return 0
     if not rulesets:
         print("no rulesets imported")
-        return 0
-    rows = [
-        [r["language"], r["version"], r["status"], r["imported_at"] or "-", r["rules"], r["reference_rules"], r["internal_api"], r["warnings"]]
-        for r in rulesets
-    ]
-    _table(rows, ["LANGUAGE", "VERSION", "STATUS", "IMPORTED", "RULES", "REFERENCE", "INTERNAL_API", "WARNINGS"])
+    else:
+        rows = [
+            [r["language"], r["version"], r["status"], r["imported_at"] or "-", r["rules"], r["reference_rules"], r["internal_api"], r["warnings"]]
+            for r in rulesets
+        ]
+        _table(rows, ["LANGUAGE", "VERSION", "STATUS", "IMPORTED", "RULES", "REFERENCE", "INTERNAL_API", "WARNINGS"])
+    schemas = list_pcf_schemas(library)
+    if schemas:
+        print("PCF schemas:")
+        rows = [[s.get("product"), s.get("product_code") or "-", s.get("app_version") or "-", s.get("imported_at") or "-"] for s in schemas]
+        _table(rows, ["PRODUCT", "CODE", "APP_VERSION", "IMPORTED"])
     return 0
 
 
@@ -494,6 +505,19 @@ def cmd_rules_check(args) -> int:
 
 
 IMPORT_AGAIN = "import the application directory again with `gwdocs rules import <application directory>`"
+PCF_SCHEMA = "pcf.xsd"
+
+
+def _validate_pcf(args, path: Path, library: Path) -> tuple[dict, str]:
+    schema = pcf_schema(library, args.product)
+    if schema is None:
+        raise CommandError(f"no PCF schema imported into {library}; import an application directory with "
+                           "`gwdocs rules import <application directory>`")
+    try:
+        validation = validate_metadata(schema["path"], path.read_bytes(), PCF)
+    except MissingSchemaError as exc:
+        raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
+    return {"product": schema["product"], **validation}, " ".join(str(part) for part in (schema["product"], schema.get("app_version")) if part)
 
 
 def cmd_rules_validate(args) -> int:
@@ -502,8 +526,25 @@ def cmd_rules_validate(args) -> int:
         raise CommandError(f"{args.file}: not found")
     kind = args.kind or metadata_kind(path)
     if kind is None:
-        raise CommandError(f"{args.file}: cannot tell the metadata kind from the extension; pass --kind entity or --kind typelist")
+        raise CommandError(f"{args.file}: cannot tell the metadata kind from the extension; pass --kind entity, --kind typelist "
+                           "or --kind pcf")
     library = _library(args)
+    if kind == PCF:
+        result, source = _validate_pcf(args, path, library)
+    else:
+        result = _validate_studio_metadata(path, library, kind)
+        source = f"studio {result['version']}"
+    if args.json:
+        _print_json(result)
+    elif result["valid"]:
+        print(f"{args.file}: valid (schema {result['schema']}, {source})")
+    else:
+        for error in result["errors"]:
+            print(f"{args.file}:{error['line']}:{error['column']}: {error['message']}")
+    return 0 if result["valid"] else 1
+
+
+def _validate_studio_metadata(path: Path, library: Path, kind: str) -> dict:
     studio = current_ruleset(library, "studio")
     if studio is None:
         raise CommandError(f"no Guidewire Studio ruleset imported into {library}; import one with `gwdocs rules import <application directory>`")
@@ -513,15 +554,7 @@ def cmd_rules_validate(args) -> int:
         validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind)
     except MissingSchemaError as exc:
         raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
-    result = {"version": studio["version"], **validation}
-    if args.json:
-        _print_json(result)
-    elif result["valid"]:
-        print(f"{args.file}: valid (schema {result['schema']}, studio {result['version']})")
-    else:
-        for error in result["errors"]:
-            print(f"{args.file}:{error['line']}:{error['column']}: {error['message']}")
-    return 0 if result["valid"] else 1
+    return {"version": studio["version"], **validation}
 
 
 # --- parser --------------------------------------------------------------------------------------
@@ -598,7 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
 
     rules_help = ("Cloud Assurance rules and Guidewire Studio inspections: import a Cloud Assurances plugin release or a Guidewire "
-                  "Studio directory, list the imported rulesets, check source files and validate entity and typelist metadata.")
+                  "Studio directory, list the imported rulesets, check source files and validate entity and typelist metadata "
+                  "and PCF files.")
     p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
     rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
 
@@ -610,12 +644,13 @@ def build_parser() -> argparse.ArgumentParser:
     q = rules_command("import", cmd_rules_import,
                       "Import a Cloud Assurances plugin zip as the current ruleset of its language, or a Guidewire Studio directory "
                       "(the application directory, its studio/ or studio/plugins/ directory) as the current studio ruleset. "
-                      "Re-importing a version replaces it.")
+                      "The application directory also stores its PCF schema (modules/pcf.xsd) under the product of "
+                      "modules/configuration/product.properties, one per application. Re-importing a version or a product replaces it.")
     q.add_argument("source", metavar="ZIP_OR_DIR",
                    help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>")
     q = rules_command("list", cmd_rules_list,
                       "List imported rulesets (java from the Cloud Assurances plugin, studio from Guidewire Studio); "
-                      "the last imported one of each language is current.")
+                      "the last imported one of each language is current. The PCF schemas imported per product follow the table.")
     q.add_argument("--json", action="store_true", help="print JSON")
     q = rules_command("check", cmd_rules_check,
                       "Check a Java or Gosu file against the current Java plugin ruleset (a text check of imports and qualified names, "
@@ -631,10 +666,15 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--json", action="store_true", help="print JSON")
     q = rules_command("validate", cmd_rules_validate,
                       "Validate an entity (.eti, .etx, .eto) or typelist (.tti, .ttx, .tix) metadata file against the metadata schema "
-                      "of the current studio ruleset (datamodel.xsd or typelists.xsd). It checks the structure only, not whether "
-                      "the entities, typelists or columns it references exist. Exits 1 when the file is not valid.")
-    q.add_argument("file", metavar="FILE", help="the metadata file")
+                      "of the current studio ruleset (datamodel.xsd or typelists.xsd), or a PCF file (.pcf) against the pcf.xsd "
+                      "imported with its application. It checks the structure only, not whether the entities, typelists or columns "
+                      "it references exist, nor PCF widget ids, referenced PCF files, entities or Gosu expressions inside attributes. "
+                      "Exits 1 when the file is not valid.")
+    q.add_argument("file", metavar="FILE", help="the metadata or PCF file")
     q.add_argument("--kind", choices=METADATA_KINDS, help="metadata kind (default: from the extension)")
+    q.add_argument("--product", metavar="P",
+                   help="for a PCF file, the product whose PCF schema to use, e.g. ClaimCenter (default: the only product "
+                        "imported); ignored for entity and typelist files")
     q.add_argument("--json", action="store_true", help="print JSON")
     return parser
 

@@ -1,8 +1,10 @@
-"""Validate Guidewire entity and typelist metadata XML against the metadata schemas of a Guidewire Studio import.
+"""Validate Guidewire entity and typelist metadata XML against the metadata schemas of a Guidewire Studio import, and
+PCF files against the `pcf.xsd` of their application.
 
 `lxml` is imported only when validating, so `gwdocs.rules` stays light. Documents are parsed without resolving
 entities, loading DTDs or touching the network; the check is structural (the schema), not whether the entities,
-typelists or columns a document references exist.
+typelists or columns a document references exist, nor the widget ids, referenced PCF files, entities or Gosu
+expressions inside PCF attributes.
 """
 import codecs
 import re
@@ -11,10 +13,11 @@ from pathlib import Path, PurePath
 
 from gwdocs.rules.plugin import RulesError
 
-ENTITY, TYPELIST = "entity", "typelist"
-METADATA_KINDS = (ENTITY, TYPELIST)
-METADATA_SCHEMAS = {ENTITY: "datamodel.xsd", TYPELIST: "typelists.xsd"}
-METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST}
+ENTITY, TYPELIST, PCF = "entity", "typelist", "pcf"
+METADATA_KINDS = (ENTITY, TYPELIST, PCF)
+METADATA_SCHEMAS = {ENTITY: "datamodel.xsd", TYPELIST: "typelists.xsd", PCF: "pcf.xsd"}
+METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST,
+                       ".pcf": PCF}
 UNEXPANDED_ENTITY = "Entity '{name}' is not expanded: entity references are not resolved"
 DECLARED_ENTITY = "Entity '{name}' is declared: entity declarations are not accepted"
 
@@ -30,7 +33,7 @@ _lock = threading.Lock()
 
 
 def metadata_kind(path) -> str | None:
-    """`entity` for `.eti`/`.etx`/`.eto`, `typelist` for `.tti`/`.ttx`/`.tix` (any case), else None."""
+    """`entity` for `.eti`/`.etx`/`.eto`, `typelist` for `.tti`/`.ttx`/`.tix`, `pcf` for `.pcf` (any case), else None."""
     return METADATA_EXTENSIONS.get(PurePath(path).suffix.lower())
 
 
@@ -92,7 +95,7 @@ def validate_metadata(schemas_dir, content: str | bytes, kind: str) -> dict:
     from lxml import etree
 
     if kind not in METADATA_SCHEMAS:
-        raise RulesError(f"unknown metadata kind {kind!r}; expected {' or '.join(METADATA_KINDS)}")
+        raise RulesError(f"unknown metadata kind {kind!r}; expected {', '.join(METADATA_KINDS[:-1])} or {METADATA_KINDS[-1]}")
     name = METADATA_SCHEMAS[kind]
     with _lock:
         schema = _schema(Path(schemas_dir) / name)

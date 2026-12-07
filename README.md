@@ -124,10 +124,27 @@ Inspections plugin) without copying the jars; `sources` lists each jar read with
 
 `rules list` shows the `studio` ruleset beside the Cloud Assurance one.
 
-`rules validate` (and the MCP tool `validate_metadata`) checks entity and typelist metadata XML against those schemas:
+Given the application directory (the one holding `modules/` and `studio/`), the import also stores the PCF schema of
+that application, `modules/pcf.xsd`, the schema the PCF files of `modules/configuration/config/web/pcf/` name. It is per
+application (ContactManager, BillingCenter, ClaimCenter and PolicyCenter each ship their own), so it is kept per product
+and not in the shared `studio` ruleset: `library/rules/pcf/<Product>/pcf.xsd` plus `schema.json` (`{schema, product,
+product_code, app_version, sha256, imported_at}`), where `Product` and `product_code` are `product.name` and
+`product.code` of `modules/configuration/product.properties` and `app_version` is `project-version` of
+`project-version.properties` (null when absent). The import prints one more line,
+`pcf/<Product>  imported|reimported  schema=pcf.xsd`; importing the same application again replaces its schema and
+keeps `imported_at` while the file is unchanged. Import each application directory once to have its PCF schema (the
+`studio` ruleset is the same for all of them and is simply re-imported). The `studio/` and `studio/plugins/` directories, and an application without
+`modules/pcf.xsd`, import as before, without a warning. A `pcf.xsd` whose `product.name` is missing or not made only of
+letters, digits, `_`, `-` and `.` (it becomes a directory name) is a warning and is not stored. `rules list` prints the
+PCF schemas after the rulesets under `PCF schemas:` (product, code, app version, import time); `rules list --json`
+lists only the rulesets.
+
+`rules validate` (and the MCP tool `validate_metadata`) checks entity and typelist metadata XML against those schemas,
+and PCF files against the PCF schema of their product:
 
 ```bash
-.venv/Scripts/gwdocs.exe rules validate config/extensions/entity/Contact.etx   # --kind entity|typelist, --json
+.venv/Scripts/gwdocs.exe rules validate config/extensions/entity/Contact.etx   # --kind entity|typelist|pcf, --json
+.venv/Scripts/gwdocs.exe rules validate config/web/pcf/claim/ClaimSummary.pcf --product ClaimCenter
 ```
 
 The schema follows the extension, or `--kind`: `entity` (`.eti`, `.etx`, `.eto`) uses `datamodel.xsd`, `typelist`
@@ -141,6 +158,16 @@ declares entities is rejected), loading DTDs or touching the network. The check 
 file references exist, which Guidewire Studio and the build still verify. The schemas are the ones Studio ships for
 editing: some base platform files use attributes they do not declare, so an error on a base `.eti` or on a
 typecode without `desc` may be the schema being stricter than the platform, not a defect in the file.
+
+A `.pcf` file (or `--kind pcf`) is validated against `library/rules/pcf/<Product>/pcf.xsd`: the product is `--product`
+(any case), or the only product imported when it is omitted; an unknown product, or several imported without
+`--product`, is an error listing the imported products, and no PCF schema at all is an error asking to import an
+application directory. A valid file prints `<file>: valid (schema pcf.xsd, <Product> <app_version>)`, errors print as
+for metadata, and `--json` prints `{product, schema, valid, errors}`. The Studio ruleset is not needed for it, and
+`--product` is ignored for entity and typelist files. The parsing is the same hardened one and the check is as
+structural: widget ids, referenced PCF files, entities and Gosu expressions inside attributes are not checked, which
+Guidewire Studio and the build still do. Validate a PCF file against the schema of the application it belongs to: the
+schemas differ between products.
 
 `rules check` (and the MCP tool `check_code`) also checks Gosu files (`.gs`, `.gsx`, `.gst`, or `--language gosu`)
 against thirteen Studio inspections when a `studio` ruleset is imported, in addition to the Cloud Assurance rules;
@@ -211,15 +238,18 @@ or the message as Studio or the build prints it (a `Foo.gs:12: error: ` prefix m
 matches with each `{n}` standing for any text (longest first; a template of 12 characters or more may also appear
 inside the text), and only when none of those match, the templates sharing the most words (at least two) with it. A
 Studio ruleset imported before the catalog existed asks for `gwdocs rules import <application directory>` again.
-`validate_metadata(content, kind)` validates generated metadata XML (`kind` is `entity` or `typelist`, required) and
-returns `{version, schema, valid, errors: [{line, column, message}]}`, like `rules validate`; it checks the structure
-against the schema, not references to other entities or typelists, and a Studio ruleset without schemas asks for the
-import again.
+`validate_metadata(content, kind, product=None)` validates generated metadata XML (`kind` is `entity`, `typelist` or
+`pcf`, required) and returns `{version, schema, valid, errors: [{line, column, message}]}` (`{product, schema, valid,
+errors}` for `pcf`), like `rules validate`; it checks the structure against the schema, not references to other
+entities or typelists, nor PCF widget ids, referenced PCF files, entities or Gosu inside attributes. A Studio ruleset
+without schemas asks for the import again; for `pcf`, `product` picks the PCF schema (default: the only product
+imported) and is ignored for the other kinds, and a library without PCF schemas asks to import the application
+directory.
 Copy `skills/guidewire-docs/` into the agent's skills directory so the agent consults the docs on any
 Guidewire task: it calls `list_assurance_rules` before generating Guidewire Java or Gosu code (and
 `get_gosu_conventions` once before writing Gosu), then runs `check_code` and fixes the findings (with
-`lookup_internal_api` for replacements) before presenting it; generated entity and typelist metadata goes through
-`validate_metadata` first. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
+`lookup_internal_api` for replacements) before presenting it; generated entity and typelist metadata and PCF files go
+through `validate_metadata` first. `HF_HUB_OFFLINE=1` keeps the cached embedding model from calling Hugging Face.
 
 ## Tests
 

@@ -4,6 +4,7 @@ The inspections of the Guidewire Inspections (`ij-studio-extras`), Guidewire Stu
 (`ij-gosu`) plugins become rules; the Gosu and Java code style, live templates, file templates and formatter
 samples become `conventions`; the default-locale Gosu compiler messages of the OS Gosu plugin become `gosu_errors`;
 the metadata schemas of the Guidewire Studio plugin are returned as bytes to be stored beside the ruleset.
+Given the application directory, `parse_pcf_schema` also reads its PCF schema (`modules/pcf.xsd`) and product.
 Only resource files and the string constants of class files are read; every jar is opened in place and nothing is
 extracted, so entry names never become file system paths.
 """
@@ -30,6 +31,11 @@ MISSING_GOSU_ERRORS = f"Gosu compiler messages ({GOSU_ERRORS_FILE}) not found"
 METADATA_DIR = "com/guidewire/studio/metadata"
 SCHEMA_SUFFIX = ".xsd"
 MISSING_SCHEMAS = f"metadata schemas ({METADATA_DIR}/*{SCHEMA_SUFFIX}) not found"
+PCF_SCHEMA_FILE = "pcf.xsd"
+PCF_SCHEMA = f"modules/{PCF_SCHEMA_FILE}"
+PRODUCT_PROPERTIES = "modules/configuration/product.properties"
+PROJECT_VERSION = "project-version.properties"
+PCF_NOT_STORED = f"PCF schema {PCF_SCHEMA} not stored: no valid product.name in {PRODUCT_PROPERTIES}"
 
 # The text check of a rule, by the simple name of its implementation class without `Inspection`.
 CHECKS = {
@@ -55,6 +61,8 @@ _IDENT = r"[A-Za-z_$][\w$]*"
 _IDENTIFIER = re.compile(_IDENT)
 _QUALIFIED_CLASS = re.compile(rf"(?:{_IDENT}\.)+[A-Z][\w$]*")
 _SCHEMA_NAME = re.compile(rf"[\w-][\w.-]*{re.escape(SCHEMA_SUFFIX)}")
+# A product name becomes a directory name: ASCII letters, digits, `_`, `-` and `.`, never starting or ending with `.`.
+PRODUCT_NAME = re.compile(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?")
 
 
 def plugins_dir(directory: Path) -> Path | None:
@@ -352,6 +360,40 @@ def _schemas(studio: _Plugin, warnings: list[str]) -> dict[str, bytes]:
         warnings.append(MISSING_SCHEMAS)
         return {}
     return {PurePosixPath(entry).name: studio.read(entry) for entry in sorted(entries)}
+
+
+def _properties(path: Path) -> dict[str, str]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {}
+    return {key: value for key, value in read_properties(_text(data)) if key is not None}
+
+
+def parse_pcf_schema(directory) -> tuple[dict | None, list[str]]:
+    """`({product, product_code, app_version, data}, warnings)` of the PCF schema of an application directory (the one
+    holding `modules/` and `studio/`): `data` is the bytes of `modules/pcf.xsd`, `product` and `product_code` come from
+    `product.name` and `product.code` of `modules/configuration/product.properties` and `app_version` from
+    `project-version` of `project-version.properties` (None when absent). `(None, [])` for the `studio/` or plugins
+    directory and for an application without `modules/pcf.xsd`; `(None, [warning])` when the product name is missing or
+    not usable as a directory name."""
+    directory = Path(directory)
+    if not directory.is_dir() or plugins_dir(directory) != directory / "studio" / "plugins":
+        return None, []
+    schema = directory.joinpath(*PCF_SCHEMA.split("/"))
+    if not schema.is_file():
+        return None, []
+    product = _properties(directory.joinpath(*PRODUCT_PROPERTIES.split("/")))
+    name = product.get("product.name", "").strip()
+    if not PRODUCT_NAME.fullmatch(name):
+        return None, [PCF_NOT_STORED]
+    try:
+        data = schema.read_bytes()
+    except OSError as exc:
+        return None, [f"PCF schema {PCF_SCHEMA} not stored: cannot read it ({exc.strerror or exc})"]
+    version = _properties(directory / PROJECT_VERSION).get("project-version", "").strip()
+    return {"product": name, "product_code": product.get("product.code", "").strip() or None, "app_version": version or None,
+            "data": data}, []
 
 
 def parse_studio(directory, label: str | None = None) -> dict:

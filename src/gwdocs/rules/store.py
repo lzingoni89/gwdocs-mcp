@@ -1,6 +1,7 @@
 """Rulesets in the library: `<library>/rules/<language>/<version>/ruleset.json`, plus the imported `source.zip` for a
 Cloud Assurances plugin (a Guidewire Studio import, language `studio`, keeps the ruleset and the metadata schemas in
-`schemas/`).
+`schemas/`). An application directory also leaves its PCF schema in `<library>/rules/pcf/<Product>/` (`pcf.xsd` and
+`schema.json`), one per product: it is not a ruleset.
 
 The current ruleset of a language is the last imported one, whatever its version; re-importing the same
 zip keeps its import time, so it keeps its place (the same rule as document versions).
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from gwdocs.ingest.version import import_time
 from gwdocs.rules.plugin import RulesError, parse_plugin
-from gwdocs.rules.studio import _VERSION, parse_studio
+from gwdocs.rules.studio import _VERSION, PCF_SCHEMA_FILE, PRODUCT_NAME, parse_pcf_schema, parse_studio
 
 RULESET_SCHEMA = 1
 RULES_DIR = "rules"
@@ -24,6 +25,9 @@ STUDIO_LANGUAGE = "studio"
 STUDIO_PLUGIN_ID = "guidewire-studio"
 SOURCE_FILE = "source.zip"
 SCHEMAS_DIR = "schemas"
+PCF_DIR = "pcf"
+PCF_SCHEMA_JSON = "schema.json"
+PCF_SCHEMA_VERSION = 1
 # Seconds to wait before each retry of a swap rename that Windows denied (antivirus and indexer locks).
 RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
 
@@ -74,6 +78,36 @@ def list_rulesets(library) -> list[dict]:
         }
         for path, ruleset in loaded
     ]
+
+
+def list_pcf_schemas(library) -> list[dict]:
+    """The `schema.json` of every imported PCF schema with its directory as `path`, by product name."""
+    root = rules_dir(library) / PCF_DIR
+    if not root.is_dir():
+        return []
+    found = []
+    for path in root.glob(f"*/{PCF_SCHEMA_JSON}"):
+        if path.is_file() and not path.parent.name.startswith(".") and PRODUCT_NAME.fullmatch(path.parent.name):
+            found.append({**json.loads(path.read_text(encoding="utf-8")), "path": path.parent})
+    return sorted(found, key=lambda schema: (str(schema.get("product")).casefold(), str(schema.get("product"))))
+
+
+def pcf_schema(library, product: str | None = None) -> dict | None:
+    """The imported PCF schema of `product` (any case), or the only one when `product` is empty; None when none was
+    imported. Raises RulesError for an unknown product or, without one, when several products have a PCF schema."""
+    schemas = list_pcf_schemas(library)
+    if not schemas:
+        return None
+    names = ", ".join(str(schema.get("product")) for schema in schemas)
+    if not product or not product.strip():
+        if len(schemas) == 1:
+            return schemas[0]
+        raise RulesError(f"PCF schemas are imported for several products ({names}); pass the product")
+    wanted = product.strip().casefold()
+    for schema in schemas:
+        if str(schema.get("product")).casefold() == wanted:
+            return schema
+    raise RulesError(f"no PCF schema imported for product {product!r}; imported products: {names}")
 
 
 def studio_schemas_dir(library, version: str) -> Path:
@@ -162,14 +196,35 @@ def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
     return {"status": status, "path": target, "ruleset": ruleset}
 
 
+def _import_pcf(pcf: dict, library, now: str) -> dict:
+    data = pcf["data"]
+    sha256 = hashlib.sha256(data).hexdigest()
+    target = rules_dir(library) / PCF_DIR / pcf["product"]
+    try:
+        previous = json.loads((target / PCF_SCHEMA_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    unchanged = isinstance(previous, dict) and previous.get("sha256") == sha256 and previous.get("imported_at")
+    schema = {
+        "schema": PCF_SCHEMA_VERSION, "product": pcf["product"], "product_code": pcf["product_code"], "app_version": pcf["app_version"],
+        "sha256": sha256, "imported_at": previous["imported_at"] if unchanged else now,
+    }
+    status = "reimported" if target.exists() else "imported"
+    _write_dir(target, {PCF_SCHEMA_FILE: data, PCF_SCHEMA_JSON: json.dumps(schema, ensure_ascii=False, indent=2).encode("utf-8")})
+    return {"status": status, "path": target, "schema": schema}
+
+
 def import_studio(directory, library, *, now: str | None = None) -> dict:
     """Import a Guidewire Studio directory (the application, its `studio/` or its plugins directory) as
     `<library>/rules/studio/<version>/ruleset.json`, with the metadata schemas in `schemas/`; the jars are not copied.
+    Given the application directory, its `modules/pcf.xsd` is also stored as `<library>/rules/pcf/<Product>/`.
 
-    Returns `{"status": "imported" | "reimported", "path": <version dir>, "ruleset": {...}}`. Raises
-    RulesError (a ValueError) before writing anything when the directory has no Guidewire Inspections plugin.
+    Returns `{"status": "imported" | "reimported", "path": <version dir>, "ruleset": {...}, "pcf": {"status", "path",
+    "schema"} | None, "pcf_warnings": [...]}`. Raises RulesError (a ValueError) before writing anything when the
+    directory has no Guidewire Inspections plugin.
     """
     parsed = parse_studio(directory, str(directory))
+    pcf, pcf_warnings = parse_pcf_schema(directory)
     sources = dict(sorted(parsed["sources"].items()))
     sha256 = hashlib.sha256("\n".join(f"{name}:{digest}" for name, digest in sources.items()).encode("utf-8")).hexdigest()
     target = rules_dir(library) / STUDIO_LANGUAGE / parsed["version"]
@@ -189,4 +244,5 @@ def import_studio(directory, library, *, now: str | None = None) -> dict:
     files = {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")}
     files.update({f"{SCHEMAS_DIR}/{name}": data for name, data in parsed["schemas"].items()})
     _write_dir(target, files)
-    return {"status": status, "path": target, "ruleset": ruleset}
+    stored = _import_pcf(pcf, library, now) if pcf else None
+    return {"status": status, "path": target, "ruleset": ruleset, "pcf": stored, "pcf_warnings": pcf_warnings}

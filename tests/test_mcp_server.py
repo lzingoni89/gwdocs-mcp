@@ -13,8 +13,8 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from test_index_store import FakeEmbedder, b, downgrade_to_format_1
 from test_rules_import import INTERNAL_API, plugin_zip
-from test_rules_metadata import ENTITY_ERRORS, INVALID_ENTITY, VALID_TYPELIST
-from test_rules_studio_import import EXPECTED_GOSU_ERRORS, studio_dir
+from test_rules_metadata import ENTITY_ERRORS, INVALID_ENTITY, INVALID_PCF, PCF_ERRORS, VALID_PCF, VALID_TYPELIST
+from test_rules_studio_import import EXPECTED_GOSU_ERRORS, OTHER_PCF_XSD, pcf_app, studio_dir
 
 from gwdocs import mcp_server
 from gwdocs.index import open_index
@@ -648,12 +648,14 @@ async def test_lookup_gosu_error_without_a_studio_ruleset_asks_for_the_import(tm
 async def test_validate_metadata_is_described_and_named_in_the_instructions(server):
     async with Client(server) as client:
         assert "validate_metadata" in client.instructions and ".eti" in client.instructions and ".ttx" in client.instructions
+        assert ".pcf" in client.instructions and "widget ids" in client.instructions
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     tool = tools["validate_metadata"]
-    assert tool.input_schema["required"] == ["content", "kind"] and set(tool.input_schema["properties"]) == {"content", "kind"}
-    assert tool.input_schema["properties"]["kind"]["enum"] == ["entity", "typelist"]
-    assert all(tool.input_schema["properties"][name].get("description") for name in ("content", "kind"))
+    assert tool.input_schema["required"] == ["content", "kind"] and set(tool.input_schema["properties"]) == {"content", "kind", "product"}
+    assert tool.input_schema["properties"]["kind"]["enum"] == ["entity", "typelist", "pcf"]
+    assert all(tool.input_schema["properties"][name].get("description") for name in ("content", "kind", "product"))
     assert "datamodel.xsd" in tool.description and "typelists.xsd" in tool.description and "not" in tool.description
+    assert "pcf.xsd" in tool.description and "widget ids" in tool.description
 
 
 async def test_validate_metadata_checks_content_against_the_studio_schemas(studio_library, index_file, embedder):
@@ -737,3 +739,48 @@ async def test_stdio_server_starts_without_heavy_imports(index_file, tmp_path):
     assert "mcp" in imported and "sqlite_vec" in imported  # the log really lists imports
     assert not imported & {"docling", "torch", "sentence_transformers", "transformers"}
     print(f"stdio server ready in {ready:.2f}s")
+
+
+# --- PCF validation ------------------------------------------------------------------------------
+
+@pytest.fixture
+def pcf_library(tmp_path) -> Path:
+    library = tmp_path / "pcf-library"
+    import_studio(pcf_app(tmp_path / "app"), library)
+    return library
+
+
+async def test_validate_metadata_checks_pcf_against_the_schema_of_the_product(pcf_library, tmp_path, index_file, embedder):
+    async with Client(rules_server_of(pcf_library, index_file, embedder)) as client:
+        async def validate(**arguments):
+            return payload(await client.call_tool("validate_metadata", arguments))
+
+        assert await validate(content=VALID_PCF, kind="pcf") == {"product": "ExampleCenter", "schema": "pcf.xsd", "valid": True, "errors": []}
+        assert await validate(content=INVALID_PCF, kind="pcf", product="ExampleCenter") == {
+            "product": "ExampleCenter", "schema": "pcf.xsd", "valid": False, "errors": PCF_ERRORS}
+        assert error_text(await client.call_tool("validate_metadata", {"content": VALID_PCF, "kind": "pcf", "product": "Nowhere"})) == (
+            "Error executing tool validate_metadata: no PCF schema imported for product 'Nowhere'; imported products: ExampleCenter")
+        import_studio(pcf_app(tmp_path / "other", product="OtherCenter", code="ot", xsd=OTHER_PCF_XSD), pcf_library)
+        assert error_text(await client.call_tool("validate_metadata", {"content": VALID_PCF, "kind": "pcf"})) == (
+            "Error executing tool validate_metadata: PCF schemas are imported for several products (ExampleCenter, OtherCenter); "
+            "pass the product")
+        other = await validate(content=VALID_PCF, kind="pcf", product="OtherCenter")
+        assert (other["product"], other["valid"]) == ("OtherCenter", False)
+
+
+async def test_validate_metadata_pcf_without_a_pcf_schema_asks_for_an_application_import(studio_library, tmp_path, index_file, embedder):
+    empty = tmp_path / "empty-library"
+    for library in (empty, studio_library):
+        text = error_text(await call(rules_server_of(library, index_file, embedder), "validate_metadata", content=VALID_PCF, kind="pcf"))
+        assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_PCF_SCHEMA.format(library=library)}"
+        assert "gwdocs rules import <application directory>" in text
+    assert not empty.exists()
+
+
+async def test_validate_metadata_entity_and_typelist_ignore_the_product(pcf_library, index_file, embedder):
+    async with Client(rules_server_of(pcf_library, index_file, embedder)) as client:
+        for arguments in ({"content": VALID_TYPELIST, "kind": "typelist"}, {"content": INVALID_ENTITY, "kind": "entity"}):
+            plain = await client.call_tool("validate_metadata", arguments)
+            named = await client.call_tool("validate_metadata", {**arguments, "product": "Nowhere"})
+            assert plain.content[0].text == named.content[0].text
+        assert payload(plain) == {"version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}

@@ -39,6 +39,7 @@ from gwdocs.index.schema import SCHEMA_VERSION, check_format, connect, get_meta 
 from gwdocs.index.store import section_id as make_section_id  # noqa: E402
 from gwdocs.registry import normalize_products  # noqa: E402
 from gwdocs.rules import (  # noqa: E402
+    PCF,
     STUDIO_LIMITS,
     STUDIO_SOURCE_LANGUAGES,
     MissingSchemaError,
@@ -47,6 +48,7 @@ from gwdocs.rules import (  # noqa: E402
     current_ruleset,
     lookup_gosu_error,
     lookup_internal_api,
+    pcf_schema,
     rules_summary,
     ruleset_language,
     studio_schemas_dir,
@@ -84,8 +86,10 @@ names, not the Cloud Assurances plugin itself; on Gosu it also reports Guidewire
 from text patterns without type information; pass style=false to check_code to leave out its three Studio style \
 checks when checking existing code where only defects matter, and keep them on for code you generate. To \
 interpret a Gosu compile error from Studio or the build, call lookup_gosu_error with its message or key. Before \
-presenting generated entity or typelist metadata (.eti, .etx, .tti, .ttx), call validate_metadata and fix its \
-errors; it checks the structure against the Guidewire Studio schema, not references to other entities or typelists.\
+presenting generated entity or typelist metadata (.eti, .etx, .tti, .ttx) or PCF files (.pcf: kind='pcf' with the \
+product), call validate_metadata and fix its errors; it checks the structure against the Guidewire Studio schema, \
+not references to other entities or typelists, nor PCF widget ids, referenced PCF files, entities or Gosu inside \
+attributes.\
 """
 
 MISSING_INDEX = (
@@ -122,6 +126,11 @@ MISSING_SCHEMAS = (
 )
 
 MISSING_SCHEMA_FILE = "{error}. Ask the user to import the application directory again with `gwdocs rules import <application directory>`."
+
+MISSING_PCF_SCHEMA = (
+    "No PCF schema has been imported into {library}. Ask the user to import the InsuranceSuite application directory the "
+    "PCF files belong to with `gwdocs rules import <application directory>` (each application has its own PCF schema)."
+)
 
 
 def make_embedder() -> Embedder:
@@ -440,9 +449,11 @@ class RulesService:
             raise ToolError(OLD_STUDIO_RULESET.format(version=studio.get("version"), library=self.library))
         return lookup_gosu_error(studio, text, max(1, min(int(limit), MAX_GOSU_ERROR_LIMIT)))
 
-    def validate_metadata(self, content: str, kind: str) -> dict:
+    def validate_metadata(self, content: str, kind: str, product: str | None = None) -> dict:
         if not content or not content.strip():
             raise ToolError("content must not be empty")
+        if kind == PCF:
+            return self._validate_pcf(content, product)
         studio = self._studio()
         if not studio.get("schemas"):
             raise ToolError(MISSING_SCHEMAS.format(version=studio.get("version"), library=self.library))
@@ -453,6 +464,21 @@ class RulesService:
         except RulesError as exc:
             raise ToolError(str(exc)) from None
         return {"version": studio["version"], **result}
+
+    def _validate_pcf(self, content: str, product: str | None) -> dict:
+        try:
+            schema = pcf_schema(self.library, product)
+        except (OSError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
+        if schema is None:
+            raise ToolError(MISSING_PCF_SCHEMA.format(library=self.library))
+        try:
+            result = validate_metadata(schema["path"], content, PCF)
+        except MissingSchemaError as exc:
+            raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
+        except RulesError as exc:
+            raise ToolError(str(exc)) from None
+        return {"product": schema["product"], **result}
 
     def lookup_internal_api(self, symbol: str) -> dict:
         if not symbol or not symbol.strip():
@@ -633,19 +659,26 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
 
     @server.tool(annotations=read_only)
     def validate_metadata(
-        content: Annotated[str, Field(description="The whole metadata XML document, e.g. the content of an .eti, .etx, .tti or .ttx file.")],
-        kind: Annotated[Literal["entity", "typelist"], Field(description="'entity' for .eti/.etx/.eto (checked against datamodel.xsd) or "
-                                                                         "'typelist' for .tti/.ttx/.tix (checked against typelists.xsd).")],
+        content: Annotated[str, Field(description="The whole XML document, e.g. the content of an .eti, .etx, .tti, .ttx or .pcf file.")],
+        kind: Annotated[Literal["entity", "typelist", "pcf"], Field(description="'entity' for .eti/.etx/.eto (checked against "
+                                                                                "datamodel.xsd), 'typelist' for .tti/.ttx/.tix (checked "
+                                                                                "against typelists.xsd) or 'pcf' for .pcf (checked against "
+                                                                                "the pcf.xsd of the product).")],
+        product: Annotated[str | None, Field(description="For kind='pcf': the product whose PCF schema to use, e.g. 'ClaimCenter' "
+                                                         "(each application has its own pcf.xsd); default: the only product "
+                                                         "imported. Ignored for 'entity' and 'typelist'.")] = None,
     ) -> TextContent:
         """Validate Guidewire entity or typelist metadata XML against the metadata schema of the current Guidewire Studio
-        ruleset: datamodel.xsd for kind='entity', typelists.xsd for kind='typelist'. Run it on generated metadata and fix
-        the errors before presenting it.
+        ruleset (datamodel.xsd for kind='entity', typelists.xsd for kind='typelist'), or a PCF file against the pcf.xsd
+        imported with its application (kind='pcf', with `product` when several applications were imported). Run it on
+        generated metadata and PCF files and fix the errors before presenting them.
 
-        Returns `version`, `schema`, `valid` and `errors` ({line, column, message} in document order; malformed XML is a
-        single parser error; entities are never expanded). It checks the structure against the schema only, not whether
-        the entities, typelists or columns the document references exist.
+        Returns `version` (`product` for kind='pcf'), `schema`, `valid` and `errors` ({line, column, message} in document
+        order; malformed XML is a single parser error; entities are never expanded). It checks the structure against the
+        schema only, not whether the entities, typelists or columns the document references exist, nor PCF widget ids,
+        referenced PCF files, entities or Gosu expressions inside attributes.
         """
-        return _json(rules.validate_metadata(content, kind))
+        return _json(rules.validate_metadata(content, kind, product))
 
     return server
 
