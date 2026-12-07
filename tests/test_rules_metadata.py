@@ -3,6 +3,7 @@
 Every schema and document here is invented: the repository holds no Guidewire metadata.
 """
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -425,6 +426,7 @@ def test_entity_and_typelist_validation_ignore_the_product(two_pcf_library, tmp_
     assert (code, err) == (1, "")
     assert out == json.dumps({"version": VERSION, "schema": "typelists.xsd", "valid": False, "errors": TYPELIST_ERRORS}, indent=2) + "\n"
 
+
 OUTSIDE_XSD = """\
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:element name="typecode">
@@ -509,3 +511,48 @@ def test_a_percent_escape_in_the_schema_path_is_kept_literally(tmp_path):
 
     #Then
     assert result == {"schema": "typelists.xsd", "valid": True, "errors": []}
+
+
+def test_an_included_schema_edit_that_keeps_size_and_time_is_noticed(schemas_dir):
+    #Given
+    included = schemas_dir / "typecode.xsd"
+    initial = OUTSIDE_XSD.replace("OUTSIDE-ONLY-VALUE", "a")
+    included.write_text(initial, encoding="utf-8")
+    assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")["valid"] is True
+    before = included.stat()
+    included.write_text(initial.replace('value="a"', 'value="b"'), encoding="utf-8")
+    os.utime(included, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = included.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+    #When
+    result = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    assert result["valid"] is False
+    assert [error["line"] for error in result["errors"]] == [2]
+
+
+def test_a_cached_include_does_not_follow_a_retargeted_junction(schemas_dir):
+    #Given
+    winapi = pytest.importorskip("_winapi")
+    alias, outside = schemas_dir.parent / "alias", schemas_dir.parent / "outside"
+    outside.mkdir()
+    (outside / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+    schema = schemas_dir / "typelists.xsd"
+    schema.write_text(schema.read_text(encoding="utf-8").replace('schemaLocation="typecode.xsd"', 'schemaLocation="../alias/typecode.xsd"'),
+                      encoding="utf-8")
+    winapi.CreateJunction(str(schemas_dir), str(alias))
+    try:
+        assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")["valid"] is True
+        alias.rmdir()
+        winapi.CreateJunction(str(outside), str(alias))
+
+        #When
+        with pytest.raises(RulesError) as raised:
+            validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+    finally:
+        alias.rmdir()
+
+    #Then
+    assert str(raised.value).endswith("/alias/typecode.xsd, outside the imported schemas")

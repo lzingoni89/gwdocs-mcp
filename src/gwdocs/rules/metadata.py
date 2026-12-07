@@ -7,6 +7,8 @@ typelists or columns a document references exist, nor the widget ids, referenced
 expressions inside PCF attributes.
 """
 import codecs
+import hashlib
+import os
 import re
 import threading
 from pathlib import Path, PurePath
@@ -45,16 +47,8 @@ def _parser():
     return etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
 
 
-def _stamp(path: Path) -> tuple | None:
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return (str(path), stat.st_mtime_ns, stat.st_size)
-
-
-def _local(url: str, directory: Path) -> Path | None:
-    """The file `url` names when it sits directly in `directory`, else None; a relative `url` starts at the working directory."""
+def _reference(url: str) -> Path | None:
+    """The absolute local path `url` names, links unresolved, else None; a relative `url` starts at the working directory."""
     parts = urlsplit(url)
     if parts.scheme == "file":
         if parts.netloc not in ("", "localhost"):
@@ -65,26 +59,37 @@ def _local(url: str, directory: Path) -> Path | None:
     else:
         raw = url
     try:
-        target = Path(raw).resolve()
+        return Path(os.path.abspath(raw))
     except (OSError, ValueError):
         return None
-    return target if target.parent == directory else None
 
 
-def _compile(path: Path) -> tuple[object, list[Path]]:
-    """The compiled schema of `path` and the files it was built from, all of them directly in the directory of `path`."""
+def _stamp(reference: Path, directory: Path) -> tuple[str, str, str] | None:
+    """`(reference, file it resolves to, sha256 of its content)` when that file sits directly in `directory`, else None."""
+    try:
+        target = reference.resolve()
+        if target.parent != directory:
+            return None
+        return (str(reference), str(target), hashlib.sha256(target.read_bytes()).hexdigest())
+    except (OSError, ValueError):
+        return None
+
+
+def _compile(path: Path, directory: Path) -> tuple[object, tuple]:
+    """The compiled schema of `path` and the stamp of each file it was built from, all of them directly in `directory`."""
     from lxml import etree
 
-    directory, loaded, refused = path.parent.resolve(), [], []
+    stamps, refused = {}, []
 
     class Confined(etree.Resolver):
         def resolve(self, url, public_id, context):
-            target = _local(url, directory)
-            if target is None:
+            reference = _reference(url)
+            stamp = _stamp(reference, directory) if reference else None
+            if stamp is None:
                 refused.append(url)
                 return self.resolve_empty(context)
-            loaded.append(target)
-            return self.resolve_filename(str(target), context)
+            stamps[stamp[0]] = stamp
+            return self.resolve_filename(stamp[1], context)
 
     parser = _parser()
     parser.resolvers.add(Confined())
@@ -96,21 +101,20 @@ def _compile(path: Path) -> tuple[object, list[Path]]:
         schema = None
     if refused:
         raise RulesError(f"cannot compile the metadata schema {path.name}: it references {refused[0]}, outside the imported schemas")
-    return schema, loaded
+    return schema, tuple(stamps.values())
 
 
 def _schema(path: Path):
-    """The compiled schema of `path`, cached while it and every schema it includes keep their size and modification time."""
-    if _stamp(path) is None:
+    """The compiled schema of `path`, cached while it and every schema it includes keep their place and content."""
+    if not path.is_file():
         raise MissingSchemaError(f"metadata schema {path.name} not found in {path.parent}")
-    key = str(path)
+    key, directory = str(path), path.parent.resolve()
     cached = _compiled.get(key)
-    if cached and cached[0] == tuple(_stamp(Path(entry[0])) for entry in cached[0]):
+    if cached and all(_stamp(Path(stamp[0]), directory) == stamp for stamp in cached[0]):
         return cached[1]
     _compiled.pop(key, None)
-    schema, loaded = _compile(path)
-    stamps = tuple(_stamp(file) for file in dict.fromkeys([path, *loaded]))
-    if None not in stamps:
+    schema, stamps = _compile(path, directory)
+    if stamps and all(_stamp(Path(stamp[0]), directory) == stamp for stamp in stamps):
         _compiled[key] = (stamps, schema)
     return schema
 
