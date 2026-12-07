@@ -23,6 +23,7 @@ METADATA_SCHEMAS = {ENTITY: "datamodel.xsd", TYPELIST: "typelists.xsd", PCF: "pc
 METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST,
                        ".pcf": PCF}
 UNEXPANDED_ENTITY = "Entity '{name}' is not expanded: entity references are not resolved"
+LOAD_FAILURE = "Failed to load the document"
 DECLARED_ENTITY = "Entity '{name}' is declared: entity declarations are not accepted"
 
 _DECLARED_ENCODING = re.compile(r"""\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']""")
@@ -86,7 +87,7 @@ def _compile(path: Path, directory: Path) -> tuple[object, tuple]:
     """The compiled schema of `path` and the stamp of each file it was built from, all of them directly in `directory`."""
     from lxml import etree
 
-    stamps, refused = {}, []
+    stamps, refused, missing = {}, [], []
 
     class Confined(etree.Resolver):
         def resolve(self, url, public_id, context):
@@ -98,18 +99,23 @@ def _compile(path: Path, directory: Path) -> tuple[object, tuple]:
             stamp = _stamp(reference, directory)
             if stamp:
                 stamps[stamp[0]] = stamp
+            else:
+                missing.append(url)
             return self.resolve_filename(str(target), context)
 
     parser = _parser()
     parser.resolvers.add(Confined())
+    schema = error = None
     try:
         schema = etree.XMLSchema(etree.parse(str(directory / path.name), parser))
     except (etree.XMLSyntaxError, etree.XMLSchemaParseError, OSError) as exc:
-        if not refused:
-            raise RulesError(f"cannot compile the metadata schema {path.name}: {exc}") from None
-        schema = None
+        error = str(exc)
     if refused:
-        raise RulesError(f"cannot compile the metadata schema {path.name}: it references {refused[0]}, outside the imported schemas")
+        error = f"it references {refused[0]}, outside the imported schemas"
+    elif missing and LOAD_FAILURE not in (error or ""):
+        error = f"Failed to locate a schema at location '{missing[0]}'"
+    if error:
+        raise RulesError(f"cannot compile the metadata schema {path.name}: {error}")
     return schema, tuple(stamps.values())
 
 

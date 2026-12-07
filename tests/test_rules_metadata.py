@@ -577,3 +577,41 @@ def test_a_removed_included_schema_keeps_the_load_error_and_can_be_restored(sche
                               "Element '{http://www.w3.org/2001/XMLSchema}include': Failed to load the document ")
     assert message.endswith("/typecode.xsd' for inclusion., line 2")
     assert restored == expected == {"schema": "typelists.xsd", "valid": True, "errors": []}
+
+
+IMPORTED_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:imported">
+  <xs:simpleType name="Flag"><xs:restriction base="xs:string"/></xs:simpleType>
+  <xs:element name="imported" type="xs:string"/>
+</xs:schema>
+"""
+IMPORTING_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:example:imported">
+  <xs:import namespace="urn:example:imported" schemaLocation="imported.xsd"/>
+  <xs:element name="entity" type="{type}"/>
+</xs:schema>
+"""
+
+
+@pytest.mark.parametrize("type_name", ["xs:string", "f:Flag"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_missing_imported_schema_is_an_error_until_it_is_restored(tmp_path, type_name, warm):
+    #Given
+    (tmp_path / "datamodel.xsd").write_text(IMPORTING_XSD.format(type=type_name), encoding="utf-8")
+    imported = tmp_path / "imported.xsd"
+    if warm:
+        imported.write_text(IMPORTED_XSD, encoding="utf-8")
+        assert validate_metadata(tmp_path, "<entity>a</entity>", "entity")["valid"] is True
+        imported.unlink()
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(tmp_path, "<entity>a</entity>", "entity")
+    imported.write_text(IMPORTED_XSD, encoding="utf-8")
+    restored = validate_metadata(tmp_path, '<imported xmlns="urn:example:imported"/>', "entity")
+
+    #Then
+    message = str(raised.value)
+    assert message.startswith("cannot compile the metadata schema datamodel.xsd: Failed to locate a schema at location '")
+    assert message.endswith("/imported.xsd'")
+    assert restored == {"schema": "datamodel.xsd", "valid": True, "errors": []}
