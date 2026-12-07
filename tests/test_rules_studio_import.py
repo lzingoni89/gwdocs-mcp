@@ -5,6 +5,7 @@ Every name, message and description here is invented: the repository holds no Gu
 import hashlib
 import io
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -268,7 +269,28 @@ def test_a_rule_without_an_id_in_its_title_takes_it_from_the_id_class(library, t
     rule = rule_of(ruleset, "XT-009")
     assert (rule["short_name"], rule["title"], rule["group"], rule["level"], rule["enabled_by_default"]) == (
         "SemiColonCheck", "Example semicolon", "Example style", "INFO", False)
-    assert (rule["description"], rule["message"], rule["messages"], rule["check"], rule["patterns"]) == ("Reports a semicolon.", None, {}, None, {})
+    assert (rule["description"], rule["message"], rule["messages"], rule["check"], rule["patterns"]) == (
+        "Reports a semicolon.", None, {}, "redundant_semicolon", {})
+
+
+STYLE_INSPECTIONS = """\
+    <localInspection implementationClass="com.example.layout.LineLengthInspection" language="Gosu"
+                     displayName="Example line length" shortName="LineLength" enabledByDefault="false" level="INFO" />
+    <localInspection implementationClass="com.example.naming.PrivateVarNameFormatInspection" language="Gosu"
+                     displayName="Example private var" enabledByDefault="false" level="INFO" />
+  </extensions>
+"""
+
+
+def test_the_style_inspections_map_to_their_text_checks_by_implementation_class(library, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "EXTRAS_XML", EXTRAS_XML.replace("  </extensions>\n", STYLE_INSPECTIONS))
+
+    ruleset = import_studio(studio_dir(tmp_path / "app"), library)["ruleset"]
+
+    checks = {rule["short_name"]: (rule["title"], rule["check"], rule["patterns"]) for rule in ruleset["rules"]}
+    assert checks["SemiColonCheck"] == ("Example semicolon", "redundant_semicolon", {})
+    assert checks["LineLength"] == ("Example line length", "line_length", {})
+    assert checks["PrivateVarNameFormat"] == ("Example private var", "private_var_name", {})
 
 
 def test_patterns_keep_qualified_names_and_method_names_but_never_bundle_keys(library, tmp_path):

@@ -471,6 +471,13 @@ async def test_check_code_on_gosu_adds_the_studio_findings(studio_library, index
     assert data == {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "findings": [THING, NEW_DATE], "limits": f"{LIMITS} {STUDIO_LIMITS}"}
 
 
+async def test_check_code_on_gosu_reports_a_redundant_semicolon_with_the_inspection_title(studio_library, index_file, embedder):
+    server = rules_server_of(studio_library, index_file, embedder)
+    data = payload(await call(server, "check_code", code="var d = new Date();\nvar s = \"x;\"\n", language="gosu"))
+    semicolon = {"rule_id": "XT-009", "standard": None, "level": "INFO", "line": 1, "match": ";", "message": "Example semicolon"}
+    assert data["findings"] == [semicolon, {**NEW_DATE, "line": 1}]
+
+
 async def test_check_code_on_gosu_with_only_the_studio_ruleset(tmp_path, index_file, embedder):
     library = tmp_path / "studio-only"
     import_studio(studio_dir(tmp_path / "app"), library)
@@ -514,7 +521,7 @@ async def test_list_assurance_rules_for_gosu_adds_the_studio_section(studio_libr
         "enabled_by_default": True, "description": "Reports new Date().", "checked": True,
     }
     assert [(rule["id"], rule["checked"]) for rule in studio["rules"]] == [
-        ("XT-026", True), ("XT-009", False), ("XT-030", True), ("GS-002", False)]
+        ("XT-026", True), ("XT-009", True), ("XT-030", True), ("GS-002", False)]
 
 
 async def test_get_gosu_conventions_returns_the_studio_conventions(studio_library, index_file, embedder):

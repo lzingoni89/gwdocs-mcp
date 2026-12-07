@@ -43,6 +43,9 @@ CHECKS = {
     "BigDecimalInstantiation": "big_number",
     "BigDecimalValueOf": "big_number_value_of",
     "GosuDriverManagerGetConnection": "driver_manager",
+    "RedundantSemicolon": "redundant_semicolon",
+    "LineLength": "line_length",
+    "PrivateVarNameFormat": "private_var_name",
 }
 
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")

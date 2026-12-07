@@ -64,9 +64,16 @@ STUDIO = {
     "conventions": {"code_style": {}, "live_templates": [], "file_templates": {}, "formatter_samples": {}},
 }
 
+STYLE_RULES = [
+    rule("EX-121", "redundant_semicolon", None),
+    rule("EX-122", "line_length", None, "INFO"),
+    rule("EX-123", "private_var_name", "Example: prefix #ref with an underscore", "INFO"),
+]
+STYLED = {**STUDIO, "rules": RULES + STYLE_RULES}
+
 
 def by_id(rule_id: str) -> dict:
-    return next(item for item in RULES if item["id"] == rule_id)
+    return next(item for item in RULES + STYLE_RULES if item["id"] == rule_id)
 
 
 def hit(rule_id: str, line: int, match: str, message: str) -> dict:
@@ -248,6 +255,112 @@ var f = pool.getConnection()
     ]
 
 
+# --- the three style checks ------------------------------------------------------------------------
+
+def test_redundant_semicolon_reports_a_semicolon_that_ends_a_line():
+    code = """\
+var a = 1;
+var s = "x;"
+var c = 'y;'
+var t = 2 // note;
+/* z; */
+foo(); bar()
+foo(); bar();
+var u = 3;   \t
+var w = 4; // trailing note
+var block = \\ x -> { print(x); return x; }
+var m = \"\"\"text;
+;\"\"\"
+"""
+    message = "Example rule EX-121"
+    assert found(code, only("EX-121")) == [
+        hit("EX-121", 1, ";", message), hit("EX-121", 7, ";", message), hit("EX-121", 8, ";", message),
+        hit("EX-121", 9, ";", message),
+    ]
+
+
+def test_redundant_semicolon_spares_the_last_uses_line_and_the_body_of_an_if_without_braces():
+    code = """\
+package com.example;
+uses com.example.util.Helper;
+uses com.example.util.Other;
+
+if (ready) return;
+  else if (late) stop();
+if (ready) { stop(); return value; }
+return value;
+});
+if (ready) {
+  stop();
+}
+"""
+    message = "Example rule EX-121"
+    assert found(code, only("EX-121")) == [
+        hit("EX-121", line, ";", message) for line in (1, 2, 8, 9, 11)
+    ]
+
+
+def test_line_length_reports_a_line_longer_than_120_characters_with_its_length():
+    lines = [
+        "x" * 120,
+        "y" * 121,
+        "var a = 1" + " " * 115,
+        "var b = " + "c" * 102 + " // notexyz",
+        "var s = \"" + "s" * 125 + "\"",
+        "/* " + "w" * 130 + " */",
+        "  " + "z" * 119,
+    ]
+    assert [len(line) for line in lines] == [120, 121, 124, 121, 135, 136, 121]
+    message = "Example rule EX-122"
+    assert found("\r\n".join(lines) + "\r\n", only("EX-122")) == [
+        hit("EX-122", 2, "121/120", message), hit("EX-122", 4, "121/120", message), hit("EX-122", 5, "135/120", message),
+        hit("EX-122", 6, "136/120", message), hit("EX-122", 7, "121/120", message),
+    ]
+
+
+def test_private_var_name_reports_a_private_field_without_an_underscore():
+    code = """\
+class Example {
+  private var _ok : int
+  private var bad : int
+  var plain : String
+  public var Visible : String
+  protected var shared : int
+  internal var pkg : int
+  private static var NAME = 1
+  @Example("x")
+  final private static var later = 3
+  var _fine = 4
+  // private var commented
+  var s = "private var quoted"
+  private function helper() {
+    var local = 1
+  }
+  function run() {
+    var visitor = new Visitor() {
+      var seen = 0
+    }
+    var block = \\ -> { var inner = 1 }
+  }
+  static class Inner {
+    var count : int
+  }
+}
+"""
+    def named(line: int, name: str) -> dict:
+        return hit("EX-123", line, name, f"Example: prefix {name} with an underscore")
+
+    assert found(code, only("EX-123")) == [
+        named(3, "bad"), named(4, "plain"), named(8, "NAME"), named(10, "later"), named(13, "s"), named(19, "seen"),
+        named(24, "count"),
+    ]
+
+
+def test_the_style_checks_need_no_patterns_and_are_listed_as_checked():
+    assert all(studio_rule_checked(item) and item["patterns"] == {} for item in STYLE_RULES)
+    assert [item["checked"] for item in studio_summary(STYLED)["rules"]] == [True] * 10 + [False] + [True] * 3
+
+
 # --- details shared by the checks ------------------------------------------------------------------
 
 def test_matches_inside_comments_and_string_literals_are_not_reported():
@@ -354,6 +467,21 @@ def test_java_never_runs_the_studio_checks_and_needs_the_cloud_assurance_ruleset
     assert str(error.value) == MISSING_RULESET
 
 
+def test_the_style_checks_leave_the_other_findings_and_java_unchanged(assurance):
+    clean = "uses com.example.db.Query\n// var a = 1;\nvar s = \"x;\"\nvar q = Query.make(Foo).intersect(other)\n"
+    for code in (GOSU, clean):
+        assert check_all(assurance, STYLED, code, "gosu") == check_all(assurance, STUDIO, code, "gosu")
+    assert check_all(assurance, STYLED, GOSU, "gosu")["findings"] == [
+        {**JDBC, "line": 1, "match": "com.example.jdbc.Driver"},
+        hit("EX-101", 3, "new Date()", "Example: Date ignores the clock"),
+        hit("EX-110", 4, "DriverManager.getConnection(", "Example call to DriverManager.getConnection()"),
+        {**JDBC, "line": 4, "match": "com.example.jdbc.Driver"},
+    ]
+    java = "import com.example.jdbc.Driver;\n\nclass A {\n    private int count = 1;\n    Object d = new Date();\n" + "    // " + "x" * 130 + "\n}\n"
+    assert check_all(assurance, STYLED, java, "java") == check_code(assurance, java, "java")
+    assert [finding["rule_id"] for finding in check_code(assurance, java, "java")["findings"]] == ["JPD-001"]
+
+
 def test_gosu_without_either_ruleset_names_both_imports():
     with pytest.raises(RulesError) as error:
         check_all(None, None, GOSU, "gosu")
@@ -401,6 +529,23 @@ def test_rules_check_on_gosu_with_only_the_studio_ruleset(library, tmp_path, cap
     ]}
     clean = source(tmp_path / "src", "Clean.gs", "var d = new Date(1)\n")
     assert run(capsys, "rules", "check", str(clean)) == (0, "no findings\n", "")
+
+
+def test_rules_check_reports_a_redundant_semicolon_and_an_older_studio_ruleset_needs_a_new_import(library, tmp_path, capsys):
+    app = studio_dir(tmp_path / "app")
+    import_studio(app, library)
+    path = source(tmp_path / "src", "Semi.gs", "var d = new Date();\nvar e = 1\n")
+    reported = (1, f"{path}:1  INFO  XT-009  Example semicolon\n{path}:1  WARNING  XT-026  Use the example date utility\n", "")
+    assert run(capsys, "rules", "check", str(path)) == reported
+
+    stored = library / "rules" / "studio" / "7.7.7" / "ruleset.json"
+    older = json.loads(stored.read_text(encoding="utf-8"))
+    next(item for item in older["rules"] if item["id"] == "XT-009")["check"] = None
+    stored.write_text(json.dumps(older), encoding="utf-8")
+    assert run(capsys, "rules", "check", str(path)) == (1, f"{path}:1  WARNING  XT-026  Use the example date utility\n", "")
+
+    assert run(capsys, "rules", "import", str(app))[0] == 0
+    assert run(capsys, "rules", "check", str(path)) == reported
 
 
 def test_rules_check_on_gosu_merges_both_rulesets(library, tmp_path, capsys):

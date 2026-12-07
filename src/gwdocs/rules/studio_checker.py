@@ -3,7 +3,8 @@ look up the Gosu compiler messages of the Studio ruleset.
 
 Ten inspections are reimplemented as text patterns over the source with comments and string contents blanked.
 Each takes its class and method names from the `patterns` the importer read from the inspection's class files;
-`runWithNewBundle` is the one name held here. There is no type information, so false positives and misses are possible.
+`runWithNewBundle` is the one name held here. Three style inspections (redundant semicolon, line length, private
+variable name) need no names. There is no type information, so false positives and misses are possible.
 """
 import re
 from bisect import bisect_right
@@ -27,7 +28,12 @@ STUDIO_SOURCE_LANGUAGES = ("gosu",)
 STUDIO_CHECKS = (
     "new_date", "where_then_filter", "where_count", "select_then_filter", "query_intersect",
     "new_entity_bundle", "explicit_commit", "big_number", "big_number_value_of", "driver_manager",
+    "redundant_semicolon", "line_length", "private_var_name",
 )
+# The right margin the Line is too long inspection reports (`121/120`); the plugin holds it in no string constant.
+LINE_LIMIT = 120
+OPEN_ACCESS = {"public", "protected", "internal"}
+MODIFIERS = OPEN_ACCESS | {"private", "static", "final", "transient", "override", "abstract"}
 NEW_BUNDLE_BLOCK = "runWithNewBundle"
 SELECT = "select"
 SELECT_FILTERS = {"where", "firstwhere", "singlewhere", "wheretypeis"}
@@ -45,6 +51,15 @@ _EMPTY_CALL = re.compile(r"\s*\)")
 _BLOCK = re.compile(rf"(?<![\w$]){NEW_BUNDLE_BLOCK}\s*\(", re.IGNORECASE)
 _NUMBER = re.compile(r"[+-]?\s*(?:0[xX][0-9a-fA-F_]+|(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)[A-Za-z]*")
 _STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
+_LINE_END_SEMICOLON = re.compile(r";[ \t]*$", re.MULTILINE)
+# The plugin leaves the `;` of the last `uses` line and of an `if` whose body has no braces (seen in a real Studio run).
+_SEMICOLON_KEPT = re.compile(r"[ \t]*(?:else\s+)?if\s*\([^{\n]*$")
+_USES_LINE = re.compile(r"^[ \t]*uses\s", re.MULTILINE)
+_VAR = re.compile(rf"(?<![\w$.])var\s+(?P<name>{_IDENT})")
+_TYPE_HEADER = re.compile(r"(?<![\w$.])(?:class|interface|enhancement|structure|enum)\s+[A-Za-z_$]")
+_NEW_TYPE = re.compile(r"(?<![\w$.])new\s+[\w$.]+\s*(?:<[^(){};]*>)?\s*$")
+_MODIFIER_RUN = re.compile(rf"(?:(?<![\w$.])(?:{'|'.join(sorted(MODIFIERS))})\s+)*$")
+_HEADER_REACH = 400
 
 GOSU_ERROR_LIMIT = 10
 CONTAINED_TEMPLATE_MIN = 12
@@ -57,6 +72,7 @@ class _Text:
     """One Gosu source: its text with comments blanked (`code`), also with string contents blanked (`bare`), and line starts."""
 
     def __init__(self, text: str):
+        self.text = text
         self.code, self.bare = _mask(text)
         self.starts = [0, *(match.end() for match in re.finditer("\n", text))]
 
@@ -115,11 +131,14 @@ NEEDS = {
     "big_number": lambda rule: bool(_big_classes(rule)),
     "big_number_value_of": lambda rule: bool(_big_classes(rule)) and "valueof" in _methods(rule),
     "driver_manager": lambda rule: bool(_classes(rule)) and "getconnection" in _methods(rule),
+    "redundant_semicolon": lambda rule: True,
+    "line_length": lambda rule: True,
+    "private_var_name": lambda rule: True,
 }
 
 
 def studio_rule_checked(rule: dict) -> bool:
-    """Whether `rule` has one of the ten text checks and its `patterns` hold the names that check needs."""
+    """Whether `rule` has one of the text checks and its `patterns` hold the names that check needs."""
     needs = NEEDS.get(rule.get("check"))
     return bool(needs and needs(rule))
 
@@ -232,11 +251,68 @@ def _explicit_commit(rule: dict, text: _Text):
                 yield match.start(), f".{match.group('name')}()", match.group("name")
 
 
+def _redundant_semicolon(rule: dict, text: _Text):
+    uses = [text.line(match.start()) for match in _USES_LINE.finditer(text.bare)]
+    for match in _LINE_END_SEMICOLON.finditer(text.bare):
+        line = text.line(match.start())
+        if (uses and line == uses[-1]) or _SEMICOLON_KEPT.match(text.bare, text.starts[line - 1], match.start()):
+            continue
+        yield match.start(), ";", ";"
+
+
+def _line_length(rule: dict, text: _Text):
+    for start, line in zip(text.starts, text.text.split("\n")):
+        length = len(line.rstrip())
+        if length > LINE_LIMIT:
+            yield start, f"{length}/{LINE_LIMIT}", f"{length}/{LINE_LIMIT}"
+
+
+def _type_body(bare: str, opening: int) -> bool:
+    """Whether the `{` at `opening` opens a class body: a type declaration or an anonymous class `new T(...) {`."""
+    reach = max(bare.rfind("{", 0, opening), bare.rfind("}", 0, opening), bare.rfind(";", 0, opening), opening - _HEADER_REACH)
+    header = bare[reach + 1:opening].rstrip()
+    if _TYPE_HEADER.search(header):
+        return True
+    if not header.endswith(")"):
+        return False
+    depth, index = 0, len(header) - 1
+    while index >= 0:
+        depth += {")": 1, "(": -1}.get(header[index], 0)
+        if depth == 0:
+            return bool(_NEW_TYPE.search(header, 0, index))
+        index -= 1
+    return False
+
+
+def _fields(text: _Text):
+    """Each `var` declared directly in a class body, with the modifiers written before it."""
+    bodies: list[bool] = []
+    events = sorted([(match.start(), match) for match in _VAR.finditer(text.bare)]
+                    + [(index, char) for index, char in enumerate(text.bare) if char in "{}"], key=lambda event: event[0])
+    for position, event in events:
+        if event == "{":
+            bodies.append(_type_body(text.bare, position))
+        elif event == "}":
+            if bodies:
+                bodies.pop()
+        elif bodies and bodies[-1]:
+            run = _MODIFIER_RUN.search(text.bare, max(0, position - _HEADER_REACH), position)
+            yield event, set(run.group().split()) if run else set()
+
+
+def _private_var_name(rule: dict, text: _Text):
+    for match, modifiers in _fields(text):
+        name = match.group("name")
+        if not modifiers & OPEN_ACCESS and not name.startswith("_"):
+            yield match.start("name"), name, name
+
+
 CHECKS = {
     "new_date": _new_date, "where_then_filter": _where_then_filter, "where_count": _where_count,
     "select_then_filter": _select_then_filter, "query_intersect": _query_intersect, "new_entity_bundle": _new_entity_bundle,
     "explicit_commit": _explicit_commit, "big_number": _big_number, "big_number_value_of": _big_number_value_of,
-    "driver_manager": _driver_manager,
+    "driver_manager": _driver_manager, "redundant_semicolon": _redundant_semicolon, "line_length": _line_length,
+    "private_var_name": _private_var_name,
 }
 
 

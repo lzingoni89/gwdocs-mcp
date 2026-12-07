@@ -143,10 +143,10 @@ editing: some base platform files use attributes they do not declare, so an erro
 typecode without `desc` may be the schema being stricter than the platform, not a defect in the file.
 
 `rules check` (and the MCP tool `check_code`) also checks Gosu files (`.gs`, `.gsx`, `.gst`, or `--language gosu`)
-against ten Studio inspections when a `studio` ruleset is imported, in addition to the Cloud Assurance rules;
+against thirteen Studio inspections when a `studio` ruleset is imported, in addition to the Cloud Assurance rules;
 either ruleset is enough for Gosu, while Java files are checked only against the Cloud Assurance ruleset and never
-run the Studio checks. Comments and string literals are ignored, and each check uses the class and method names of
-the inspection's `patterns` (a rule whose needed names are missing is not checked):
+run the Studio checks. Comments and string literals are ignored, and each of the first ten checks uses the class and
+method names of the inspection's `patterns` (a rule whose needed names are missing is not checked):
 
 | Id | Check | Reported |
 |----|-------|----------|
@@ -160,6 +160,17 @@ the inspection's `patterns` (a rule whose needed names are missing is not checke
 | XT-037 | `big_number` | `new BigDecimal(` / `new BigInteger(` with a numeric or string literal |
 | XT-038 | `big_number_value_of` | `BigDecimal.valueOf(` / `BigInteger.valueOf(` with a numeric literal |
 | XT-046 | `driver_manager` | `DriverManager.getConnection(` |
+| XT-009 | `redundant_semicolon` | a `;` that ends a line (a trailing comment may follow), except on the last `uses` line and after an `if` without braces |
+| XT-005 | `line_length` | a line longer than 120 characters, comments included and trailing whitespace excluded; the match is `<length>/120` |
+| XT-019 | `private_var_name` | a field declared without `public`, `protected` or `internal` (Gosu fields are private by default; constants and anonymous class fields included) whose name does not start with `_` |
+
+The last three are optional style conventions that the plugin ships disabled and that need no `patterns`; they are
+checked whenever the ruleset names them, and the 120-character limit is fixed (the plugin reads its right margin
+from the IDE settings). When an inspection has no message of its own, the finding's message is its title. A
+library imported before these checks existed lists the three inspections as not checked: after upgrading, import
+the application directory again (`gwdocs rules import C:/gw/<app>`). Measured against a Guidewire Studio run over
+the Gosu sources of one application, they report the same lines, except that `line_length` reports the long line
+itself where the plugin reports the line where the enclosing statement or declaration (with its doc comment) starts.
 
 A Studio finding has the same shape and output line as a Cloud Assurance one (inspection id, level and message;
 `#ref` and `{0}` in the message become the matched member name); all findings of a file are ordered by line, then
