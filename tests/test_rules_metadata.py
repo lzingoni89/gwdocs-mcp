@@ -274,3 +274,17 @@ def test_an_internal_entity_used_in_an_attribute_is_reported(schemas_dir):
 
     assert result == {"schema": "datamodel.xsd", "valid": False,
                       "errors": [{"line": 1, "column": 0, "message": "Entity 'example' is declared: entity declarations are not accepted"}]}
+
+
+def test_a_declared_codec_that_rejects_the_error_handler_is_one_error(schemas_dir):
+    content = '<?xml version="1.0" encoding="idna"?><entity name="ok"/>'
+
+    result = validate_metadata(schemas_dir, content, "entity")
+
+    assert result == {"schema": "datamodel.xsd", "valid": False,
+                      "errors": [{"line": 1, "column": 36, "message": "Unsupported encoding idna"}]}
+
+
+def test_a_doctype_without_entities_is_validated_normally(schemas_dir):
+    assert validate_metadata(schemas_dir, '<!DOCTYPE entity>\n<entity name="ok"/>', "entity") == {
+        "schema": "datamodel.xsd", "valid": True, "errors": []}

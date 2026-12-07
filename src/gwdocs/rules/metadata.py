@@ -74,7 +74,7 @@ def _bytes(content: str | bytes) -> bytes:
             pass
     try:
         return content.encode(encoding, errors="xmlcharrefreplace")
-    except LookupError:
+    except (LookupError, UnicodeError):
         return content.encode("utf-8")
 
 
