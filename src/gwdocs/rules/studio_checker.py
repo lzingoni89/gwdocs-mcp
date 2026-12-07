@@ -32,6 +32,8 @@ NEW_BUNDLE_BLOCK = "runWithNewBundle"
 SELECT = "select"
 SELECT_FILTERS = {"where", "firstwhere", "singlewhere", "wheretypeis"}
 WHERE_STARTS = {"where", "wheretypeis"}
+# The plugin does not report a chain that starts at whereTypeIs (seen comparing with a real Studio inspection run).
+FILTER_STARTS = {"where"}
 COUNTERS = {"count", "size", "length"}
 BIG_NUMBERS = {"BigDecimal", "BigInteger"}
 
@@ -104,7 +106,7 @@ def _big_classes(rule: dict) -> list[str]:
 
 NEEDS = {
     "new_date": lambda rule: bool(_new_date_classes(rule)),
-    "where_then_filter": lambda rule: bool(_methods(rule) & WHERE_STARTS),
+    "where_then_filter": lambda rule: bool(_methods(rule) & FILTER_STARTS),
     "where_count": lambda rule: bool(_methods(rule) & WHERE_STARTS and _methods(rule) & COUNTERS),
     "select_then_filter": lambda rule: bool(_methods(rule) & SELECT_FILTERS),
     "query_intersect": lambda rule: "intersect" in _methods(rule) and any("." in name for name in _classes(rule)),
@@ -190,7 +192,7 @@ def _filter_after(text: _Text, starts: set[str], filters: set[str]):
 
 
 def _where_then_filter(rule: dict, text: _Text):
-    yield from _filter_after(text, _methods(rule) & WHERE_STARTS, _methods(rule))
+    yield from _filter_after(text, _methods(rule) & FILTER_STARTS, _methods(rule))
 
 
 def _select_then_filter(rule: dict, text: _Text):

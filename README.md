@@ -151,7 +151,7 @@ the inspection's `patterns` (a rule whose needed names are missing is not checke
 | Id | Check | Reported |
 |----|-------|----------|
 | XT-026 | `new_date` | `new Date()` / `new java.util.Date()` without arguments |
-| XT-027 | `where_then_filter` | `.where(...)` or `.whereTypeIs(...)` directly followed by another filtering call of the inspection's list (`.where(`, `.firstWhere(`, `.first()`, `.HasElements`, ...) |
+| XT-027 | `where_then_filter` | `.where(...)` (not `.whereTypeIs(...)`) directly followed by another filtering call of the inspection's list (`.where(`, `.firstWhere(`, `.first()`, `.HasElements`, ...) |
 | XT-028 | `where_count` | `.where(...)` followed by `.Count`, `.count()`, `.size()` or `.length` compared with `0` or `1` |
 | XT-029 | `select_then_filter` | `.select(...)` directly followed by `.where(`, `.firstWhere(`, `.singleWhere(` or `.whereTypeIs(` |
 | XT-030 | `query_intersect` | `.intersect(` in a file that references the package of the inspection's query class |

@@ -102,6 +102,12 @@ var e = Date.now()
     ]
 
 
+def test_where_then_filter_ignores_a_chain_that_starts_at_where_type_is():
+    code = "var a = items.whereTypeIs(Foo).single()\nvar b = items.whereTypeIs(Foo).firstWhere(\\ x -> x.Ok)\n"
+
+    assert found(code, only("EX-102")) == []
+
+
 def test_where_then_filter_reports_a_filtering_call_directly_after_where():
     code = """\
 var a = items.where(\\ x -> x.Ok).first()
@@ -116,7 +122,6 @@ var g = items.where(\\ x -> call(")")).first()
     assert found(code, only("EX-102")) == [
         hit("EX-102", 1, ".first()", "Example: filtered twice with first"),
         hit("EX-102", 3, ".HasElements", "Example: filtered twice with HasElements"),
-        hit("EX-102", 4, ".firstWhere(", "Example: filtered twice with firstWhere"),
         hit("EX-102", 8, ".first()", "Example: filtered twice with first"),
     ]
 
