@@ -10,6 +10,8 @@ import codecs
 import re
 import threading
 from pathlib import Path, PurePath
+from urllib.parse import unquote, urlsplit
+from urllib.request import url2pathname
 
 from gwdocs.rules.plugin import RulesError
 
@@ -28,7 +30,7 @@ class MissingSchemaError(RulesError):
     """A metadata schema the ruleset should hold is not on disk."""
 
 
-_compiled: dict[str, tuple[tuple[int, int], object]] = {}
+_compiled: dict[str, tuple[tuple, object]] = {}
 _lock = threading.Lock()
 
 
@@ -43,23 +45,71 @@ def _parser():
     return etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
 
 
-def _schema(path: Path):
-    """The compiled schema of `path`, cached while the file keeps its size and modification time."""
-    from lxml import etree
-
+def _stamp(path: Path) -> tuple | None:
     try:
         stat = path.stat()
-    except FileNotFoundError:
-        raise MissingSchemaError(f"metadata schema {path.name} not found in {path.parent}") from None
-    key, stamp = str(path), (stat.st_mtime_ns, stat.st_size)
-    cached = _compiled.get(key)
-    if cached and cached[0] == stamp:
-        return cached[1]
+    except OSError:
+        return None
+    return (str(path), stat.st_mtime_ns, stat.st_size)
+
+
+def _local(url: str, directory: Path) -> Path | None:
+    """The file `url` names when it sits directly in `directory`, else None."""
+    parts = urlsplit(url)
+    if parts.scheme == "file":
+        raw = url2pathname(unquote(parts.path))
+    elif len(parts.scheme) > 1:
+        return None
+    else:
+        raw = url
     try:
-        schema = etree.XMLSchema(etree.parse(str(path), _parser()))
-    except (etree.XMLSyntaxError, etree.XMLSchemaParseError) as exc:
-        raise RulesError(f"cannot compile the metadata schema {path.name}: {exc}") from None
-    _compiled[key] = (stamp, schema)
+        target = (directory / raw).resolve()
+    except (OSError, ValueError):
+        return None
+    return target if target.parent == directory else None
+
+
+def _compile(path: Path) -> tuple[object, list[Path]]:
+    """The compiled schema of `path` and the files it was built from, all of them directly in the directory of `path`."""
+    from lxml import etree
+
+    directory, loaded, refused = path.parent.resolve(), [], []
+
+    class Confined(etree.Resolver):
+        def resolve(self, url, public_id, context):
+            target = _local(url, directory)
+            if target is None:
+                refused.append(url)
+                return self.resolve_empty(context)
+            loaded.append(target)
+            return self.resolve_filename(str(target), context)
+
+    parser = _parser()
+    parser.resolvers.add(Confined())
+    try:
+        schema = etree.XMLSchema(etree.parse(str(path), parser))
+    except (etree.XMLSyntaxError, etree.XMLSchemaParseError, OSError) as exc:
+        if not refused:
+            raise RulesError(f"cannot compile the metadata schema {path.name}: {exc}") from None
+        schema = None
+    if refused:
+        raise RulesError(f"cannot compile the metadata schema {path.name}: it references {refused[0]}, outside the imported schemas")
+    return schema, loaded
+
+
+def _schema(path: Path):
+    """The compiled schema of `path`, cached while it and every schema it includes keep their size and modification time."""
+    if _stamp(path) is None:
+        raise MissingSchemaError(f"metadata schema {path.name} not found in {path.parent}")
+    key = str(path)
+    cached = _compiled.get(key)
+    if cached and cached[0] == tuple(_stamp(Path(entry[0])) for entry in cached[0]):
+        return cached[1]
+    _compiled.pop(key, None)
+    schema, loaded = _compile(path)
+    stamps = tuple(_stamp(file) for file in dict.fromkeys([path, *loaded]))
+    if None not in stamps:
+        _compiled[key] = (stamps, schema)
     return schema
 
 

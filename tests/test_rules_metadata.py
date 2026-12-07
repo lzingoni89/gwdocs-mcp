@@ -424,3 +424,63 @@ def test_entity_and_typelist_validation_ignore_the_product(two_pcf_library, tmp_
     code, out, err = run(capsys, "rules", "validate", str(typelist), "--json", "--product", "OtherCenter")
     assert (code, err) == (1, "")
     assert out == json.dumps({"version": VERSION, "schema": "typelists.xsd", "valid": False, "errors": TYPELIST_ERRORS}, indent=2) + "\n"
+
+OUTSIDE_XSD = """\
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="typecode">
+    <xs:complexType>
+      <xs:attribute name="code" use="required">
+        <xs:simpleType><xs:restriction base="xs:string"><xs:enumeration value="OUTSIDE-ONLY-VALUE"/></xs:restriction></xs:simpleType>
+      </xs:attribute>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
+"""
+
+
+@pytest.mark.parametrize("location", ["../outside/typecode.xsd", "{absolute}", "{uri}"])
+def test_a_schema_never_loads_a_file_outside_its_directory(schemas_dir, tmp_path, location):
+    #Given
+    outside = tmp_path / "outside" / "typecode.xsd"
+    outside.parent.mkdir()
+    outside.write_text(OUTSIDE_XSD, encoding="utf-8")
+    location = location.format(absolute=outside.as_posix(), uri=outside.as_uri())
+    schema = schemas_dir / "typelists.xsd"
+    schema.write_text(schema.read_text(encoding="utf-8").replace('schemaLocation="typecode.xsd"', f'schemaLocation="{location}"'),
+                      encoding="utf-8")
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    message = str(raised.value)
+    assert message.startswith("cannot compile the metadata schema typelists.xsd: it references ")
+    assert message.endswith("/outside/typecode.xsd, outside the imported schemas")
+    assert "OUTSIDE-ONLY-VALUE" not in message
+
+
+def test_a_removed_included_schema_is_noticed_in_the_same_process(schemas_dir):
+    #Given
+    assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")["valid"] is True
+    (schemas_dir / "typecode.xsd").unlink()
+
+    #When
+    with pytest.raises(RulesError) as raised:
+        validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    assert str(raised.value).startswith("cannot compile the metadata schema typelists.xsd: ")
+
+
+def test_a_changed_included_schema_is_compiled_again(schemas_dir):
+    #Given
+    assert validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")["valid"] is True
+    (schemas_dir / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
+
+    #When
+    result = validate_metadata(schemas_dir, VALID_TYPELIST, "typelist")
+
+    #Then
+    assert result["valid"] is False
+    assert [error["line"] for error in result["errors"]] == [2]
