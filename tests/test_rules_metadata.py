@@ -228,6 +228,22 @@ def test_rules_validate_with_a_ruleset_without_schemas_asks_to_import_again(libr
     assert run(capsys, "rules", "validate", str(path)) == (1, "", MISSING_SCHEMAS)
 
 
+@pytest.mark.parametrize("schemas", [["datamodel.xsd", "typelists.xsd"], "datamodel.xsd", 7])
+def test_rules_validate_with_schemas_that_are_not_a_mapping_asks_to_import_again(studio_library, tmp_path, capsys, schemas):
+    #Given
+    path = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
+    ruleset_file = studio_library / "rules" / "studio" / VERSION / "ruleset.json"
+    ruleset = json.loads(ruleset_file.read_text(encoding="utf-8"))
+    ruleset["schemas"] = schemas
+    ruleset_file.write_text(json.dumps(ruleset), encoding="utf-8")
+
+    #When
+    result = run(capsys, "rules", "validate", str(path))
+
+    #Then
+    assert result == (1, "", MISSING_SCHEMAS)
+
+
 def test_rules_validate_with_a_ruleset_imported_before_the_schemas_asks_to_import_again(studio_library, tmp_path, capsys):
     path = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
     ruleset_file = studio_library / "rules" / "studio" / VERSION / "ruleset.json"

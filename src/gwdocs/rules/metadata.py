@@ -192,10 +192,12 @@ def _error(entry) -> dict:
 
 
 def _recorded(recorded) -> frozenset | None:
-    """The sha256 values of `recorded` (`{file name: sha256}`); a value that is not text matches no file."""
+    """The sha256 values of `recorded` (`{file name: sha256}`); a value that is not text matches no file, and neither
+    does a `recorded` that is not a mapping."""
     if recorded is None:
         return None
-    return frozenset(value.lower() for value in recorded.values() if isinstance(value, str))
+    values = recorded.values() if isinstance(recorded, dict) else ()
+    return frozenset(value.lower() for value in values if isinstance(value, str))
 
 
 def validate_metadata(schemas_dir, content: str | bytes, kind: str, recorded=None) -> dict:

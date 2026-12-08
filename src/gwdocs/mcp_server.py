@@ -481,7 +481,7 @@ class RulesService:
         if kind == PCF:
             return self._validate_pcf(content, product)
         studio = self._studio()
-        if not studio.get("schemas"):
+        if not studio.get("schemas") or not isinstance(studio["schemas"], dict):
             raise ToolError(MISSING_SCHEMAS.format(version=studio.get("version"), library=self.library))
         try:
             result = validate_metadata(studio_schemas_dir(self.library, studio["version"]), content, kind, recorded=studio["schemas"])

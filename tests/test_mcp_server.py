@@ -847,6 +847,20 @@ async def test_validate_metadata_asks_to_import_the_application_again_without_sc
         assert "again" in text and "gwdocs rules import <application directory>" in text
 
 
+async def test_validate_metadata_asks_to_import_again_when_the_schemas_are_not_a_mapping(studio_library, index_file, embedder):
+    #Given
+    path = studio_library / "rules" / "studio" / "7.7.7" / "ruleset.json"
+    ruleset = json.loads(path.read_text(encoding="utf-8"))
+    ruleset["schemas"] = ["datamodel.xsd", "typelists.xsd"]
+    path.write_text(json.dumps(ruleset), encoding="utf-8")
+
+    #When
+    text = error_text(await call(rules_server_of(studio_library, index_file, embedder), "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
+
+    #Then
+    assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMAS.format(version='7.7.7', library=studio_library)}"
+
+
 async def test_a_studio_ruleset_without_schemas_still_serves_the_other_studio_tools(schemaless_library, index_file, embedder):
     async with Client(rules_server_of(schemaless_library, index_file, embedder)) as client:
         checked = payload(await client.call_tool("check_code", {"code": STUDIO_GOSU, "language": "gosu"}))

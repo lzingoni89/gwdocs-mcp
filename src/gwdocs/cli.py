@@ -548,7 +548,7 @@ def _validate_studio_metadata(path: Path, library: Path, kind: str) -> dict:
     studio = current_ruleset(library, "studio")
     if studio is None:
         raise CommandError(f"no Guidewire Studio ruleset imported into {library}; import one with `gwdocs rules import <application directory>`")
-    if not studio.get("schemas"):
+    if not studio.get("schemas") or not isinstance(studio["schemas"], dict):
         raise CommandError(f"the Guidewire Studio ruleset {studio.get('version')} has no metadata schemas; {IMPORT_AGAIN}")
     try:
         validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind, recorded=studio["schemas"])
