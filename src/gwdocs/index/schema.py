@@ -105,23 +105,31 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Autocommit mode: writes are grouped explicitly with `transaction()`.
     conn = sqlite3.connect(path, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.enable_load_extension(True)
     try:
-        sqlite_vec.load(conn)
-    finally:
-        conn.enable_load_extension(False)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=10000")
+        conn.row_factory = sqlite3.Row
+        conn.enable_load_extension(True)
+        try:
+            sqlite_vec.load(conn)
+        finally:
+            conn.enable_load_extension(False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
 def open_index(path: Path | str | None = None) -> sqlite3.Connection:
     """Open (creating if needed) the index database at `path` or `config.index_path()`."""
     conn = connect(path)
-    with transaction(conn):
-        _create(conn)
+    try:
+        with transaction(conn):
+            _create(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

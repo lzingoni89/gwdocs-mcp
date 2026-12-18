@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from contextlib import closing
@@ -184,6 +185,16 @@ def _pages(text: str) -> list[int]:
     if not pages or pages[0] < 1:
         raise argparse.ArgumentTypeError("pages are 1-based numbers")
     return pages
+
+
+def _limit(text: str) -> int:
+    try:
+        limit = int(text)
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number of 1 or more, got {text!r}")
+    return limit
 
 
 def _flatten(prefix: str, value) -> list[tuple[str, str]]:
@@ -597,7 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--release", metavar="R", help="only this release, e.g. 2024.11")
     p.add_argument("--product", metavar="P", help="only versions tagged with this product")
     p.add_argument("--all-versions", action="store_true", help="include superseded versions")
-    p.add_argument("--limit", type=int, default=8, metavar="N", help="number of results (default 8)")
+    p.add_argument("--limit", type=_limit, default=8, metavar="N", help="number of results, 1 or more (default 8)")
     p.add_argument("--json", action="store_true", help="print JSON with full chunk texts")
 
     p = command("section", cmd_section, "Print a section as markdown.")
@@ -716,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
     try:
         return args.func(args)
-    except (CommandError, KeyError, ValueError, OSError, SearchIndexError) as exc:
+    except (CommandError, KeyError, ValueError, OSError, SearchIndexError, sqlite3.Error) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"error: {message}", file=sys.stderr)
         return 1
