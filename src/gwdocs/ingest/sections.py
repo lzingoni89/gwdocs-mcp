@@ -1,4 +1,5 @@
 """Assign TOC-based section paths to blocks, since Docling reports every heading at one level."""
+
 import re
 
 from gwdocs.ingest.metadata import TocEntry
@@ -92,9 +93,7 @@ class SectionTracker:
         if j > self._next and target.page > page:
             return False
         # Skipping a shallower entry that is not an ancestor would move the match into another branch.
-        return all(
-            s.level >= target.level or target.path[: len(s.path)] == s.path for s in self._toc[self._next : j]
-        )
+        return all(s.level >= target.level or target.path[: len(s.path)] == s.path for s in self._toc[self._next : j])
 
     def _weak_match(self, norm: str, page: int, later: list[str]) -> int | None:
         if self._next >= len(self._toc) or self._toc[self._next].page != page:

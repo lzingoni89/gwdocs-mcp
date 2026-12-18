@@ -2,6 +2,7 @@
 
 Every class, rule and message here is invented: the repository holds no Guidewire rule data.
 """
+
 import copy
 import json
 from pathlib import Path
@@ -53,6 +54,7 @@ def findings(ruleset: dict, code: str, language: str = "java", **options) -> lis
 
 
 # --- checker ---------------------------------------------------------------------------------------
+
 
 def test_comments_are_removed_and_lines_refer_to_the_original_text(ruleset):
     code = """\
@@ -356,6 +358,7 @@ def test_clean_code_returns_no_findings_with_the_version_and_limits(ruleset):
 
 # --- command line ----------------------------------------------------------------------------------
 
+
 @pytest.fixture
 def library(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "library"
@@ -388,22 +391,30 @@ VIOLATIONS = "import com.example.jdbc.Driver;\nimport com.example.internal.Thing
 
 def test_rules_check_prints_one_line_per_finding(imported, tmp_path, capsys):
     path = source(tmp_path / "src", "Repo.java", VIOLATIONS)
-    assert run(capsys, "rules", "check", str(path)) == (1, (
-        f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
-        f"{path}:2  WARNING  JPD-007  Replace it with com.example.api.Thing  -> com.example.api.Thing\n"
-        f"{path}:5  ERROR  JPD-001  JDBC is not allowed\n"
-    ), "")
+    assert run(capsys, "rules", "check", str(path)) == (
+        1,
+        (
+            f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
+            f"{path}:2  WARNING  JPD-007  Replace it with com.example.api.Thing  -> com.example.api.Thing\n"
+            f"{path}:5  ERROR  JPD-001  JDBC is not allowed\n"
+        ),
+        "",
+    )
 
 
 def test_rules_check_json_prints_the_result(imported, tmp_path, capsys):
     path = source(tmp_path / "src", "Repo.java", VIOLATIONS)
     code, out, err = run(capsys, "rules", "check", str(path), "--json")
     assert (code, err) == (1, "")
-    assert json.loads(out) == {"ruleset_version": "9.9.9", "limits": LIMITS, "findings": [
-        hit(JDBC, 1, "com.example.jdbc.Driver"),
-        internal(2, "com.example.internal.Thing", "Replace it with com.example.api.Thing", replacement="com.example.api.Thing"),
-        hit(JDBC, 5, "com.example.jdbc.Driver"),
-    ]}
+    assert json.loads(out) == {
+        "ruleset_version": "9.9.9",
+        "limits": LIMITS,
+        "findings": [
+            hit(JDBC, 1, "com.example.jdbc.Driver"),
+            internal(2, "com.example.internal.Thing", "Replace it with com.example.api.Thing", replacement="com.example.api.Thing"),
+            hit(JDBC, 5, "com.example.jdbc.Driver"),
+        ],
+    }
 
 
 def test_rules_check_without_findings_exits_zero(imported, tmp_path, capsys):
@@ -425,27 +436,31 @@ def test_rules_check_findings_do_not_change_with_the_insurancesuite_ruleset(impo
     import_plugin(suite_zip(tmp_path / "suite"), imported)
     after = [run(capsys, "rules", "check", str(path)), run(capsys, "rules", "check", str(path), "--json")]
     assert after == before
-    assert before[0] == (1, (
-        f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
-        f"{path}:2  WARNING  JPD-007  Replace it with com.example.api.Thing  -> com.example.api.Thing\n"
-        f"{path}:4  ERROR  JPD-001  JDBC is not allowed\n"
-    ), "")
+    assert before[0] == (
+        1,
+        (
+            f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
+            f"{path}:2  WARNING  JPD-007  Replace it with com.example.api.Thing  -> com.example.api.Thing\n"
+            f"{path}:4  ERROR  JPD-001  JDBC is not allowed\n"
+        ),
+        "",
+    )
 
 
 def test_rules_check_needs_a_language_for_other_extensions(imported, tmp_path, capsys):
     path = source(tmp_path / "src", "Repo.txt", "uses com.example.jdbc.Driver\n\nvar d = new Driver()\n")
-    assert run(capsys, "rules", "check", str(path)) == (
-        1, "", f"error: {path}: cannot tell the language from the extension; pass --language java or --language gosu\n")
+    assert run(capsys, "rules", "check", str(path)) == (1, "", f"error: {path}: cannot tell the language from the extension; pass --language java or --language gosu\n")
     assert run(capsys, "rules", "check", str(path), "--language", "gosu")[:2] == (
-        1, f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n{path}:3  ERROR  JPD-001  JDBC is not allowed\n")
+        1,
+        f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n{path}:3  ERROR  JPD-001  JDBC is not allowed\n",
+    )
     java = source(tmp_path / "src", "Uses.java", "uses com.example.jdbc.Driver\n\nvar d = new Driver()\n")
     assert run(capsys, "rules", "check", str(java)) == (1, f"{java}:1  ERROR  JPD-001  JDBC is not allowed\n", "")
 
 
 def test_rules_check_without_a_ruleset_asks_for_an_import(library, tmp_path, capsys):
     path = source(tmp_path / "src", "Repo.java", VIOLATIONS)
-    assert run(capsys, "rules", "check", str(path)) == (
-        1, "", "error: no Cloud Assurance ruleset imported; run `gwdocs rules import <zip>` with the Cloud Assurances plugin zip\n")
+    assert run(capsys, "rules", "check", str(path)) == (1, "", "error: no Cloud Assurance ruleset imported; run `gwdocs rules import <zip>` with the Cloud Assurances plugin zip\n")
     assert not library.exists()
 
 
@@ -459,8 +474,7 @@ def test_rules_check_product_and_test_path(imported, tmp_path, capsys):
     lines = run(capsys, "rules", "check", str(path))[1].splitlines()
     assert [line.split("  ")[2] for line in lines] == ["JPD-005", "JPD-005", "JPD-007", "JPD-005", "JPD-005"]
     assert run(capsys, "rules", "check", str(path), "--product", "integration gateway")[1].splitlines() == lines
-    assert run(capsys, "rules", "check", str(path), "--product", "PolicyCenter") == (
-        1, f"{path}:3  WARNING  JPD-007  The member does not exist\n", "")
+    assert run(capsys, "rules", "check", str(path), "--product", "PolicyCenter") == (1, f"{path}:3  WARNING  JPD-007  The member does not exist\n", "")
 
     disk = "import com.example.io.Disk;\n\nclass T {\n    Disk d = new Disk();\n}\n"
     main = source(tmp_path / "app" / "src" / "main" / "java", "T.java", disk)
@@ -488,12 +502,29 @@ def test_rules_help_names_the_check_command(capsys):
 
 def test_message_placeholders_take_the_match_and_the_replacement():
     ruleset = {
-        "version": "1", "settings": {},
+        "version": "1",
+        "settings": {},
         "rules": [
-            {"id": "JPD-001", "check": "jdbc", "level": "ERROR", "standard": None, "message": "Not allowed: {0}", "messages": {},
-             "applies_to": [], "patterns": {"classes": ["com.example.db.Conn"]}},
-            {"id": "JPD-007", "check": "internal_api", "level": "WARNING", "standard": None, "message": "",
-             "messages": {"fix.with": "Element {0}: use {1}", "notexist": "{0} has no replacement"}, "applies_to": [], "patterns": {}},
+            {
+                "id": "JPD-001",
+                "check": "jdbc",
+                "level": "ERROR",
+                "standard": None,
+                "message": "Not allowed: {0}",
+                "messages": {},
+                "applies_to": [],
+                "patterns": {"classes": ["com.example.db.Conn"]},
+            },
+            {
+                "id": "JPD-007",
+                "check": "internal_api",
+                "level": "WARNING",
+                "standard": None,
+                "message": "",
+                "messages": {"fix.with": "Element {0}: use {1}", "notexist": "{0} has no replacement"},
+                "applies_to": [],
+                "patterns": {},
+            },
         ],
         "internal_api": {"com.example.internal.Thing": {"replacement": "com.example.api.Thing", "level": "WARNING"}},
     }

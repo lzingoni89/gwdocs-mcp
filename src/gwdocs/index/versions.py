@@ -1,4 +1,5 @@
 """Version ordering and the derived current/superseded status of each indexed document version."""
+
 import re
 import sqlite3
 
@@ -27,9 +28,7 @@ def recompute_statuses(conn: sqlite3.Connection, doc_id: str) -> str | None:
 
     Call inside the transaction that changed the document's versions; returns the current version key.
     """
-    rows = conn.execute(
-        f"SELECT version_key, {IMPORTED_AT_SQL} AS imported_at FROM documents WHERE doc_id = ?", (doc_id,)
-    ).fetchall()
+    rows = conn.execute(f"SELECT version_key, {IMPORTED_AT_SQL} AS imported_at FROM documents WHERE doc_id = ?", (doc_id,)).fetchall()
     if not rows:
         return None
     current = max(rows, key=lambda r: version_rank(r["imported_at"], r["version_key"]))["version_key"]

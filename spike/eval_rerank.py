@@ -15,6 +15,7 @@ Also prints how many tokens the target pair has for the model and whether `needl
 Results (ranks, ids, timings, query prefixes only) go to spike/out/rerank/results.json. Never prints chunk text.
 The index is opened without creating or migrating anything.
 """
+
 import json
 import sys
 import time
@@ -69,11 +70,16 @@ def load_cases(conn, embedder, candidates: int) -> dict[str, list[dict]]:
             start = time.perf_counter()
             hits = search(conn, case["query"], embedder, release=case.get("release"), limit=candidates)
             match = matcher(case)
-            rows.append({
-                "case": case, "hits": hits, "match": match, "search_s": time.perf_counter() - start,
-                "base": rank(list(range(len(hits))), hits, match),
-                "weak": any(w in case["query"].casefold() for w in WEAK) and "needle" in case,
-            })
+            rows.append(
+                {
+                    "case": case,
+                    "hits": hits,
+                    "match": match,
+                    "search_s": time.perf_counter() - start,
+                    "base": rank(list(range(len(hits))), hits, match),
+                    "weak": any(w in case["query"].casefold() for w in WEAK) and "needle" in case,
+                }
+            )
         sets[name] = rows
     return sets
 
@@ -130,40 +136,52 @@ def run_model(model_id: str, sets: dict) -> dict:
             tail = list(range(len(head), len(hits)))
             ranks[f"rerank{HEAD}"].append(rank(head_reranked + tail, hits, row["match"]))
             ranks[f"blend{HEAD}"].append(rank(sorted(head, key=lambda j: (-head_fused[j], j)) + tail, hits, row["match"]))
-            long_candidates += sum(
-                len(model.tokenizer(row["case"]["query"], text, truncation=False)["input_ids"]) > window for text in inputs
-            )
+            long_candidates += sum(len(model.tokenizer(row["case"]["query"], text, truncation=False)["input_ids"]) > window for text in inputs)
             tokens, cut = target_window(model, row, inputs)
             base = row["base"]
             for key, value in (("base", base), ("rerank", r_rank), ("blend", b_rank)):
                 ranks[key].append(value)
-            worse = [k for k, v in (("rerank", r_rank), ("blend", b_rank))
-                     if base is not None and (v is None or v > base)]
+            worse = [k for k, v in (("rerank", r_rank), ("blend", b_rank)) if base is not None and (v is None or v > base)]
             flag = ("*" if row["weak"] else " ") + ("v" if worse else " ")
-            print(f"{i:2} {row['case'].get('part', '-'):4} {fmt(base):>5} {fmt(r_rank):>6} {fmt(b_rank):>5}"
-                  f" {latency * 1000:6.0f} {tokens if tokens is not None else '-':>6}"
-                  f" {'-' if cut is None else ('yes' if cut else 'no'):>4} {'':>2}{flag}  {row['case']['query'][:60]}")
-            out_rows.append({
-                "i": i, "query60": row["case"]["query"][:60], "part": row["case"].get("part"),
-                "candidates": len(hits), "base": base, "rerank": r_rank, "blend": b_rank,
-                "rerank_ms": round(latency * 1000, 1), "target_tokens": tokens, "needle_past_window": cut,
-                "weak": row["weak"], "worse": worse,
-                "top_ids": {"base": hits[0].chunk_id if hits else None,
-                            "rerank": hits[reranked[0]].chunk_id if hits else None,
-                            "blend": hits[blended[0]].chunk_id if hits else None},
-            })
+            print(
+                f"{i:2} {row['case'].get('part', '-'):4} {fmt(base):>5} {fmt(r_rank):>6} {fmt(b_rank):>5}"
+                f" {latency * 1000:6.0f} {tokens if tokens is not None else '-':>6}"
+                f" {'-' if cut is None else ('yes' if cut else 'no'):>4} {'':>2}{flag}  {row['case']['query'][:60]}"
+            )
+            out_rows.append(
+                {
+                    "i": i,
+                    "query60": row["case"]["query"][:60],
+                    "part": row["case"].get("part"),
+                    "candidates": len(hits),
+                    "base": base,
+                    "rerank": r_rank,
+                    "blend": b_rank,
+                    "rerank_ms": round(latency * 1000, 1),
+                    "target_tokens": tokens,
+                    "needle_past_window": cut,
+                    "weak": row["weak"],
+                    "worse": worse,
+                    "top_ids": {
+                        "base": hits[0].chunk_id if hits else None,
+                        "rerank": hits[reranked[0]].chunk_id if hits else None,
+                        "blend": hits[blended[0]].chunk_id if hits else None,
+                    },
+                }
+            )
         total = sum(len(row["hits"]) for row in rows)
         print(f"base   {metrics(ranks['base'])}")
         print(f"rerank {metrics(ranks['rerank'])}")
         print(f"blend  {metrics(ranks['blend'])}")
         print(f"rerank{HEAD} {metrics(ranks[f'rerank{HEAD}'])}  (only the first {HEAD} base candidates reordered)")
         print(f"blend{HEAD}  {metrics(ranks[f'blend{HEAD}'])}")
-        print(f"rerank latency mean {1000 * sum(latencies) / len(latencies):.0f} ms  max {1000 * max(latencies):.0f} ms"
-              f"  (candidates {total}, over window {long_candidates})")
+        print(f"rerank latency mean {1000 * sum(latencies) / len(latencies):.0f} ms  max {1000 * max(latencies):.0f} ms  (candidates {total}, over window {long_candidates})")
         report["files"][name] = {
             "metrics": {k: metrics(v) for k, v in ranks.items()},
             "latency_ms": {"mean": round(1000 * sum(latencies) / len(latencies), 1), "max": round(1000 * max(latencies), 1)},
-            "candidates": total, "over_window": long_candidates, "rows": out_rows,
+            "candidates": total,
+            "over_window": long_candidates,
+            "rows": out_rows,
         }
     return report
 

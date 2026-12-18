@@ -1,4 +1,5 @@
 """Turn a Docling document into ordered blocks, repairing code and images with PyMuPDF."""
+
 import re
 from dataclasses import dataclass, field
 
@@ -205,12 +206,7 @@ def _merge_code(blocks: list[Block], pdf: pymupdf.Document) -> list[Block]:
     out: list[Block] = []
     for block in blocks:
         prev = out[-1] if out else None
-        if (
-            prev is not None
-            and block.kind == prev.kind == "code"
-            and block.page == prev.page
-            and -2 <= block.bbox[1] - prev.bbox[3] <= CODE_MERGE_GAP
-        ):
+        if prev is not None and block.kind == prev.kind == "code" and block.page == prev.page and -2 <= block.bbox[1] - prev.bbox[3] <= CODE_MERGE_GAP:
             rect = pymupdf.Rect(prev.bbox) | pymupdf.Rect(block.bbox)
             code = _code_layout(pdf[block.page - 1], rect)
             if code.text:

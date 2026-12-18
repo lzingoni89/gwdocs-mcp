@@ -4,6 +4,7 @@ Only resource files (plugin.xml, inspection descriptions, the message bundle, na
 inspection profiles) and the string constants of a few class files are read. Every zip entry is read in
 memory: nothing is extracted, so entry names never become file system paths.
 """
+
 import io
 import re
 import xml.etree.ElementTree as ET
@@ -36,17 +37,21 @@ _REGEX_CHARS = set("\\^$|*+?[")
 _MESSAGE_KEY = re.compile(r"[cj]pd\d+\.")
 _ALTERNATION = re.compile(r"\(.*\|.*\)")
 _INDEXED_KEY = re.compile(r"(.+?)(?:\.(\d+))?")
-_MOCK_KINDS = {"package": "packages", "packages": "packages", "class": "classes", "classes": "classes",
-               "annotation": "annotations", "annotations": "annotations"}
+_MOCK_KINDS = {"package": "packages", "packages": "packages", "class": "classes", "classes": "classes", "annotation": "annotations", "annotations": "annotations"}
 
 # The other nameValue.properties lists kept as `settings`, in output order; scalar ones hold a single value.
 SETTING_KEYS = (
-    "valid_camel_logger", "valid_camel_router_class", "rest_handler_disallowed_imports", "mock_packages", "mock_classes",
-    "mock_annotations", "mock_disallowed_packages", "mock_disallowed_classes",
+    "valid_camel_logger",
+    "valid_camel_router_class",
+    "rest_handler_disallowed_imports",
+    "mock_packages",
+    "mock_classes",
+    "mock_annotations",
+    "mock_disallowed_packages",
+    "mock_disallowed_classes",
 )
 _SCALAR_SETTINGS = {"valid.camel.logger": "valid_camel_logger", "valid.camel.router.class": "valid_camel_router_class"}
-_LIST_SETTINGS = {"restapihandler.disallowed.import": "rest_handler_disallowed_imports",
-                  "restapihandler.disallowed.imports": "rest_handler_disallowed_imports"}
+_LIST_SETTINGS = {"restapihandler.disallowed.import": "rest_handler_disallowed_imports", "restapihandler.disallowed.imports": "rest_handler_disallowed_imports"}
 
 # The check an inspection performs, recognised from its short name (casefolded, letters and digits only).
 CHECK_KEYWORDS = (
@@ -133,8 +138,8 @@ def _unescape(text: str) -> str:
         char = text[i]
         if char == "\\" and i + 1 < len(text):
             nxt = text[i + 1]
-            if nxt == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", text[i + 2:i + 6]):
-                out.append(chr(int(text[i + 2:i + 6], 16)))
+            if nxt == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", text[i + 2 : i + 6]):
+                out.append(chr(int(text[i + 2 : i + 6], 16)))
                 i += 6
                 continue
             out.append(_ESCAPES.get(nxt, nxt))
@@ -184,8 +189,7 @@ def read_properties(text: str) -> list[tuple[str | None, str]]:
 
 
 class _HtmlText(HTMLParser):
-    BLOCKS = {"p", "div", "br", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "pre", "blockquote",
-              "dl", "dt", "dd", "hr", "body", "html", "section"}
+    BLOCKS = {"p", "div", "br", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "pre", "blockquote", "dl", "dt", "dd", "hr", "body", "html", "section"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -226,6 +230,7 @@ def _parse_xml(data: bytes, with_comments: bool = False) -> ET.Element:
 
 
 # --- string constants ------------------------------------------------------------------------------
+
 
 def classify(text: str) -> str | None:
     """`package` (`a.b.`), `class` (`a.b.C`), `call` (`a.b.method`, `name()`, `.call(`, `camelCase`), `regex` or None.
@@ -306,6 +311,7 @@ def _ordered(patterns: dict) -> dict:
 
 # --- plugin parts ----------------------------------------------------------------------------------
 
+
 def check_of(short_name: str) -> str | None:
     """The check an inspection performs, from its short name; None when it is not a known one."""
     key = re.sub(r"[^a-z0-9]", "", short_name.casefold())
@@ -330,10 +336,16 @@ def _inspections(root: ET.Element) -> list[dict]:
             short_name = element.get("shortName") or impl.rsplit(".", 1)[-1].removesuffix("Inspection")
             key = element.get("key")
             prefix = key.rsplit(".", 1)[0] if key and "." in key else None
-            inspections.append({
-                "id": _rule_id(key, comment, short_name), "short_name": short_name, "prefix": prefix,
-                "bundle": element.get("bundle"), "implementation": impl, "language": element.get("language"),
-            })
+            inspections.append(
+                {
+                    "id": _rule_id(key, comment, short_name),
+                    "short_name": short_name,
+                    "prefix": prefix,
+                    "bundle": element.get("bundle"),
+                    "implementation": impl,
+                    "language": element.get("language"),
+                }
+            )
             comment = None
     return inspections
 
@@ -562,23 +574,37 @@ def parse_plugin(data: bytes, label: str) -> dict:
         if check == "logger":
             _split_loggers(patterns, settings, rule_id, warnings)
         standard = _STANDARD.search(description)
-        rules.append({
-            "id": rule_id, "short_name": short_name, **({"language": item["language"]} if suite else {}),
-            "title": group.get("name"), "message": group.get("error", ""),
-            "messages": {key: value for key, value in group.items() if key != "name"},
-            "standard": standard[0] if standard else None, "level": levels.get(short_name, DEFAULT_LEVEL),
-            "description": description, "applies_to": list(LOGGER_PRODUCTS) if check == "logger" else [],
-            "check": check, "patterns": _ordered(patterns),
-        })
+        rules.append(
+            {
+                "id": rule_id,
+                "short_name": short_name,
+                **({"language": item["language"]} if suite else {}),
+                "title": group.get("name"),
+                "message": group.get("error", ""),
+                "messages": {key: value for key, value in group.items() if key != "name"},
+                "standard": standard[0] if standard else None,
+                "level": levels.get(short_name, DEFAULT_LEVEL),
+                "description": description,
+                "applies_to": list(LOGGER_PRODUCTS) if check == "logger" else [],
+                "check": check,
+                "patterns": _ordered(patterns),
+            }
+        )
 
     inspected = {item["prefix"] for item in inspections}
     reference_rules = [
-        {"id": _rule_id(f"{prefix}.name", None, prefix), "title": group.get("name"),
-         "messages": {key: value for key, value in group.items() if key != "name"}, "checked": False}
-        for prefix, group in groups.items() if prefix not in inspected
+        {"id": _rule_id(f"{prefix}.name", None, prefix), "title": group.get("name"), "messages": {key: value for key, value in group.items() if key != "name"}, "checked": False}
+        for prefix, group in groups.items()
+        if prefix not in inspected
     ]
     return {
-        "plugin_id": (root.findtext("id") or "").strip() or None, "language": language, "version": version,
-        **({"studio_version": studio_version} if suite else {}), "rules": rules, "reference_rules": reference_rules,
-        "internal_api": internal_api, "settings": settings, "warnings": warnings,
+        "plugin_id": (root.findtext("id") or "").strip() or None,
+        "language": language,
+        "version": version,
+        **({"studio_version": studio_version} if suite else {}),
+        "rules": rules,
+        "reference_rules": reference_rules,
+        "internal_api": internal_api,
+        "settings": settings,
+        "warnings": warnings,
     }

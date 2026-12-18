@@ -1,4 +1,5 @@
 """Text helpers shared by indexing and search: embedding input, identifier expansion, FTS queries."""
+
 import re
 
 # Query terms: a word optionally continued by dotted/underscored/dashed parts (identifiers stay whole).
@@ -11,8 +12,7 @@ _BLANK_RUN = re.compile(r"[ \t]{2,}")
 _DASH_RUN = re.compile(r"-{3,}")
 
 STOPWORDS = frozenset(
-    "a an and are as at be by can do does for from how i in into is it of on or should that the "
-    "this to was what when where which who why will with you your".split()
+    "a an and are as at be by can do does for from how i in into is it of on or should that the this to was what when where which who why will with you your".split()
 )
 
 
@@ -25,10 +25,7 @@ def embed_input(document_name: str, section_path, text: str) -> str:
 def compact_table(text: str) -> str:
     """Collapse the padding of markdown table rows (lines starting with `|`): runs of spaces/tabs become one
     space and runs of dashes `---`, so alignment colons and cell text are kept. Other lines are untouched."""
-    return "\n".join(
-        _DASH_RUN.sub("---", _BLANK_RUN.sub(" ", line)) if line.lstrip().startswith("|") else line
-        for line in text.split("\n")
-    )
+    return "\n".join(_DASH_RUN.sub("---", _BLANK_RUN.sub(" ", line)) if line.lstrip().startswith("|") else line for line in text.split("\n"))
 
 
 def split_identifier(token: str) -> list[str]:

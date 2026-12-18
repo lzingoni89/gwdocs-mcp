@@ -1,4 +1,5 @@
 """Hybrid search with the real embedding model over probe pages of the licensed sample PDF."""
+
 import time
 from pathlib import Path
 
@@ -21,10 +22,7 @@ def indexed(sample_pdf, tmp_path_factory):
     conn = open_index(root / "index.sqlite")
     stats = index_version(conn, version_dir, embedder)
     elapsed = time.perf_counter() - loaded
-    print(
-        f"\n[{embedder.model_id}] dim={dim} load={loaded - started:.1f}s "
-        f"chunks={stats['chunks']} embed+index={elapsed:.1f}s ({stats['chunks'] / elapsed:.1f} chunks/s)"
-    )
+    print(f"\n[{embedder.model_id}] dim={dim} load={loaded - started:.1f}s chunks={stats['chunks']} embed+index={elapsed:.1f}s ({stats['chunks'] / elapsed:.1f} chunks/s)")
     yield conn, embedder
     conn.close()
 

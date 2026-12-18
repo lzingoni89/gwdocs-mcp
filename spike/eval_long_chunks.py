@@ -11,6 +11,7 @@ as indexed today, plus the semantic rank it would get if the chunk were embedded
 Simulated ranks compare the new similarity against the current vectors of every other chunk, so they are
 an approximation (other chunks would change too). Never prints chunk text.
 """
+
 import json
 import re
 import sys
@@ -39,7 +40,7 @@ def windows(tokenizer, text: str, size: int) -> list[str]:
         return [text]
     stride = max(1, size * STRIDE // WINDOW)
     starts = range(0, max(1, len(offsets) - size + stride), stride)
-    return [text[offsets[s][0]:offsets[min(s + size, len(offsets)) - 1][1]] for s in starts]
+    return [text[offsets[s][0] : offsets[min(s + size, len(offsets)) - 1][1]] for s in starts]
 
 
 def rank_of(sim: float, neighbor_sims: list[float]) -> str:
@@ -60,7 +61,9 @@ with closing(open_index(index_path())) as conn:
     for case in cases:
         row = conn.execute(
             "SELECT c.id, c.text, s.path, d.document_name FROM chunks c JOIN sections s ON s.section_id = c.section_id"
-            " JOIN documents d ON d.version_key = c.version_key WHERE c.chunk_id = ?", (case["chunk_id"],)).fetchone()
+            " JOIN documents d ON d.version_key = c.version_key WHERE c.chunk_id = ?",
+            (case["chunk_id"],),
+        ).fetchone()
         rowid, text = row["id"], row["text"]
         name, path = row["document_name"], json.loads(row["path"])
         query = case["query"]
@@ -83,5 +86,7 @@ with closing(open_index(index_path())) as conn:
         header = len(tokenizer(embed_input(name, path, ""), add_special_tokens=False)["input_ids"])
         parts = np.array(embedder.embed_documents([embed_input(name, path, w) for w in windows(tokenizer, packed, WINDOW - header)]), dtype=np.float32)
         tokens = len(tokenizer(packed, add_special_tokens=False)["input_ids"])
-        print(f"{case['part']:4}  {fmt(hybrid):>6} {fmt(lex):>5} {fmt(current):>6} | "
-              f"{rank_of(float(one @ q), others):>7} {rank_of(float((parts @ q).max()), others):>7}  {tokens:6}  {query[:70]}")
+        print(
+            f"{case['part']:4}  {fmt(hybrid):>6} {fmt(lex):>5} {fmt(current):>6} | "
+            f"{rank_of(float(one @ q), others):>7} {rank_of(float((parts @ q).max()), others):>7}  {tokens:6}  {query[:70]}"
+        )

@@ -1,4 +1,5 @@
 """Ingestion checks on probe pages of the licensed sample PDF (skipped when it is unavailable)."""
+
 import json
 import re
 from pathlib import Path

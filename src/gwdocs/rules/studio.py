@@ -8,6 +8,7 @@ Given the application directory, `parse_pcf_schema` also reads its PCF schema (`
 Only resource files and the string constants of class files are read; every jar is opened in place and nothing is
 extracted, so entry names never become file system paths.
 """
+
 import hashlib
 import re
 import xml.etree.ElementTree as ET
@@ -230,15 +231,25 @@ def _rules(plugin: _Plugin, root: ET.Element, ids: dict[str, str]) -> list[dict]
         messages = {k.removeprefix(prefix): html_to_text(v) for k, v in bundle.items() if prefix and k.startswith(prefix)}
         description = plugin.text(f"inspectionDescriptions/{short_name}.html")
         check = CHECKS.get(base)
-        rules.append({
-            "id": rule_id, "short_name": short_name, "title": title, "plugin": name,
-            "group": group_bundle.get(element.get("groupKey")) if element.get("groupKey") else element.get("groupName"),
-            "language": element.get("language"), "level": element.get("level") or DEFAULT_LEVEL,
-            "enabled_by_default": element.get("enabledByDefault", "false").strip().casefold() == "true",
-            "description": html_to_text(description) if description else "", "message": messages.get("error"),
-            "messages": messages, "standard": None, "applies_to": [], "check": check,
-            "patterns": _patterns(plugin, implementation) if check else {},
-        })
+        rules.append(
+            {
+                "id": rule_id,
+                "short_name": short_name,
+                "title": title,
+                "plugin": name,
+                "group": group_bundle.get(element.get("groupKey")) if element.get("groupKey") else element.get("groupName"),
+                "language": element.get("language"),
+                "level": element.get("level") or DEFAULT_LEVEL,
+                "enabled_by_default": element.get("enabledByDefault", "false").strip().casefold() == "true",
+                "description": html_to_text(description) if description else "",
+                "message": messages.get("error"),
+                "messages": messages,
+                "standard": None,
+                "applies_to": [],
+                "check": check,
+                "patterns": _patterns(plugin, implementation) if check else {},
+            }
+        )
     return rules
 
 
@@ -287,10 +298,7 @@ def code_style(data: bytes) -> dict:
             language = _section_language(element)
             if language:
                 _code_style_section(element, sections[language])
-    return {
-        language: {key: section[key] for key in ("options", "indent", "import_layout") if section.get(key)}
-        for language, section in sections.items() if section
-    }
+    return {language: {key: section[key] for key in ("options", "indent", "import_layout") if section.get(key)} for language, section in sections.items() if section}
 
 
 def _live_templates(plugin: _Plugin) -> list[dict]:
@@ -308,10 +316,14 @@ def _live_templates(plugin: _Plugin) -> list[dict]:
             description = template.get("description")
             if description is None and template.get("key"):
                 description = bundle.get(template.get("key"))
-            templates.append({
-                "name": template.get("name"), "description": description or "", "text": template.get("value", ""),
-                "variables": [variable.get("name") for variable in template.iter("variable") if variable.get("name")],
-            })
+            templates.append(
+                {
+                    "name": template.get("name"),
+                    "description": description or "",
+                    "text": template.get("value", ""),
+                    "variables": [variable.get("name") for variable in template.iter("variable") if variable.get("name")],
+                }
+            )
     return templates
 
 
@@ -352,8 +364,7 @@ def _gosu_errors(gosu: _Plugin, warnings: list[str]) -> dict[str, str]:
 def _schemas(studio: _Plugin, warnings: list[str]) -> dict[str, bytes]:
     """`{file name: bytes}` of the `*.xsd` files directly in the metadata directory of the Guidewire Studio plugin jars;
     only plain file names are kept, so they can be written as files."""
-    found = sorted(entry for entry in studio.files
-                   if PurePosixPath(entry).parent.as_posix() == METADATA_DIR and entry.endswith(SCHEMA_SUFFIX))
+    found = sorted(entry for entry in studio.files if PurePosixPath(entry).parent.as_posix() == METADATA_DIR and entry.endswith(SCHEMA_SUFFIX))
     entries = [entry for entry in found if _SCHEMA_NAME.fullmatch(PurePosixPath(entry).name)]
     warnings.extend(f"metadata schema {PurePosixPath(entry).name!r} skipped: unsupported file name" for entry in found if entry not in entries)
     if not entries:
@@ -392,8 +403,7 @@ def parse_pcf_schema(directory) -> tuple[dict | None, list[str]]:
     except OSError as exc:
         return None, [f"PCF schema {PCF_SCHEMA} not stored: cannot read it ({exc.strerror or exc})"]
     version = _properties(directory / PROJECT_VERSION).get("project-version", "").strip()
-    return {"product": name, "product_code": product.get("product.code", "").strip() or None, "app_version": version or None,
-            "data": data}, []
+    return {"product": name, "product_code": product.get("product.code", "").strip() or None, "app_version": version or None, "data": data}, []
 
 
 def parse_studio(directory, label: str | None = None) -> dict:
@@ -445,5 +455,4 @@ def parse_studio(directory, label: str | None = None) -> dict:
     finally:
         for jar in opened:
             jar.close()
-    return {"version": version, "rules": rules, "conventions": conventions, "gosu_errors": gosu_errors, "schemas": schemas,
-            "sources": sources, "warnings": warnings}
+    return {"version": version, "rules": rules, "conventions": conventions, "gosu_errors": gosu_errors, "schemas": schemas, "sources": sources, "warnings": warnings}

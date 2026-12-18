@@ -1,4 +1,5 @@
 """SQLite schema: documents, sections, blocks, chunks, FTS5, sqlite-vec vectors and embedding cache."""
+
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -172,9 +173,7 @@ def check_format(conn: sqlite3.Connection, *, allow_pending: bool = False) -> No
     """Raise unless the index is in INDEX_FORMAT; `allow_pending` accepts an upgrade still re-indexing."""
     found = get_meta(conn, "index_format") or "1"
     if int(found) != INDEX_FORMAT:
-        raise IndexFormatError(
-            f"the index is in format v{found} but this gwdocs needs v{INDEX_FORMAT}; run `gwdocs reindex` to upgrade it"
-        )
+        raise IndexFormatError(f"the index is in format v{found} but this gwdocs needs v{INDEX_FORMAT}; run `gwdocs reindex` to upgrade it")
     if not allow_pending and get_meta(conn, REINDEX_PENDING):
         raise IndexFormatError(f"the upgrade to index format v{INDEX_FORMAT} did not finish; run `gwdocs reindex` to complete it")
 
@@ -190,8 +189,7 @@ def check_model(conn: sqlite3.Connection, model_id: str, dim: int) -> None:
         return
     if stored_model != model_id or int(stored_dim) != dim:
         raise EmbeddingModelMismatch(
-            f"index vectors were built with {stored_model} (dim {stored_dim}) but the configured model is "
-            f"{model_id} (dim {dim}); run a reindex to rebuild the vectors"
+            f"index vectors were built with {stored_model} (dim {stored_dim}) but the configured model is {model_id} (dim {dim}); run a reindex to rebuild the vectors"
         )
 
 
@@ -203,10 +201,7 @@ def create_vectors(conn: sqlite3.Connection, model_id: str, dim: int) -> None:
     conn.execute(f"DROP TABLE IF EXISTS {VEC_MAP}")
     conn.execute(f"DROP TABLE IF EXISTS {VEC_TABLE}")
     conn.execute(f"CREATE VIRTUAL TABLE {VEC_TABLE} USING vec0(embedding float[{int(dim)}] distance_metric=cosine)")
-    conn.execute(
-        f"CREATE TABLE {VEC_MAP} (vector_rowid INTEGER PRIMARY KEY,"
-        " chunk_rowid INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE)"
-    )
+    conn.execute(f"CREATE TABLE {VEC_MAP} (vector_rowid INTEGER PRIMARY KEY, chunk_rowid INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE)")
     conn.execute(f"CREATE INDEX {VEC_MAP}_chunk ON {VEC_MAP}(chunk_rowid)")
     set_meta(conn, "embed_model", model_id)
     set_meta(conn, "embed_dim", int(dim))

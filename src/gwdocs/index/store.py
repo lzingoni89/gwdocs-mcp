@@ -1,4 +1,5 @@
 """Index ingested document versions: sections, blocks, chunks, FTS rows and cached embeddings."""
+
 import hashlib
 import json
 import sqlite3
@@ -129,8 +130,7 @@ def _delete_version(conn: sqlite3.Connection, version_key: str) -> None:
     if vectors_ready(conn):
         # The map rows go with the chunks (ON DELETE CASCADE); the vectors must be deleted first.
         conn.execute(
-            f"DELETE FROM {VEC_TABLE} WHERE rowid IN (SELECT m.vector_rowid FROM {VEC_MAP} m"
-            " JOIN chunks c ON c.id = m.chunk_rowid WHERE c.version_key = ?)",
+            f"DELETE FROM {VEC_TABLE} WHERE rowid IN (SELECT m.vector_rowid FROM {VEC_MAP} m JOIN chunks c ON c.id = m.chunk_rowid WHERE c.version_key = ?)",
             (version_key,),
         )
     conn.execute("DELETE FROM documents WHERE version_key = ?", (version_key,))
@@ -166,9 +166,18 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
             "INSERT INTO documents(version_key, doc_id, version_id, document_name, release, revision, source_sha256,"
             " products, status, path, ingested_at, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                version_key, manifest["doc_id"], manifest["version_id"], name, manifest.get("release"),
-                manifest.get("revision"), manifest.get("source_sha256"), json.dumps(products), "superseded",
-                to_stored_path(conn, version_dir), manifest.get("ingested_at"), json.dumps(manifest, ensure_ascii=False),
+                version_key,
+                manifest["doc_id"],
+                manifest["version_id"],
+                name,
+                manifest.get("release"),
+                manifest.get("revision"),
+                manifest.get("source_sha256"),
+                json.dumps(products),
+                "superseded",
+                to_stored_path(conn, version_dir),
+                manifest.get("ingested_at"),
+                json.dumps(manifest, ensure_ascii=False),
             ),
         )
         conn.executemany(
@@ -180,10 +189,7 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
         )
         conn.executemany(
             "INSERT INTO blocks(block_id, version_key, ord, page, kind, section_id, text) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                (b.get("id") or str(i), version_key, i, b["page"], b["kind"], sections[tuple(b["section_path"])]["id"], b["text"])
-                for i, b in enumerate(blocks)
-            ],
+            [(b.get("id") or str(i), version_key, i, b["page"], b["kind"], sections[tuple(b["section_path"])]["id"], b["text"]) for i, b in enumerate(blocks)],
         )
         per_section: dict[str, int] = {}
         for chunk, chunk_vectors in zip(chunks, vectors):
@@ -191,8 +197,7 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
             n = per_section[sid] = per_section.get(sid, -1) + 1
             chunk_id = hashlib.sha1(f"{version_key}\n{sid}\n{n}".encode()).hexdigest()[:16]
             rowid = conn.execute(
-                "INSERT INTO chunks(chunk_id, version_key, section_id, page_start, page_end, kinds, text, text_sha256)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO chunks(chunk_id, version_key, section_id, page_start, page_end, kinds, text, text_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (chunk_id, version_key, sid, chunk.page_start, chunk.page_end, json.dumps(chunk.kinds), chunk.text, _sha256(chunk.text)),
             ).lastrowid
             context = " > ".join([name, *chunk.section_path])
@@ -206,13 +211,13 @@ def index_version(conn: sqlite3.Connection, version_dir, embedder: Embedder) -> 
 
     windows = sum(len(group) for group in inputs)
     stats = {
-        "version_key": version_key, "chunks": len(chunks), "vectors": windows, "embedded": len(fresh),
+        "version_key": version_key,
+        "chunks": len(chunks),
+        "vectors": windows,
+        "embedded": len(fresh),
         "cached": windows - len(fresh),
     }
-    _log(
-        f"{version_key}: {stats['chunks']} chunks, {windows} vectors ({stats['embedded']} embedded)"
-        f" in {time.perf_counter() - started:.1f}s"
-    )
+    _log(f"{version_key}: {stats['chunks']} chunks, {windows} vectors ({stats['embedded']} embedded) in {time.perf_counter() - started:.1f}s")
     return stats
 
 
@@ -226,8 +231,7 @@ def update_metadata(conn: sqlite3.Connection, version_dir, manifest: dict) -> bo
         products = manifest["products"] if "products" in manifest else json.loads(row["products"])
         conn.execute(
             "UPDATE documents SET products = ?, path = ?, ingested_at = ?, manifest = ? WHERE version_key = ?",
-            (json.dumps(products), to_stored_path(conn, version_dir), manifest.get("ingested_at"),
-             json.dumps(manifest, ensure_ascii=False), version_key),
+            (json.dumps(products), to_stored_path(conn, version_dir), manifest.get("ingested_at"), json.dumps(manifest, ensure_ascii=False), version_key),
         )
         recompute_statuses(conn, manifest["doc_id"])
     return True
@@ -248,8 +252,7 @@ def rebuild_vectors(conn: sqlite3.Connection, embedder: Embedder) -> int:
     """Recreate every chunk vector with `embedder` (e.g. after changing the model); returns the chunk count."""
     check_format(conn)
     rows = conn.execute(
-        "SELECT c.id, c.text, d.document_name, s.path FROM chunks c"
-        " JOIN documents d ON d.version_key = c.version_key JOIN sections s ON s.section_id = c.section_id ORDER BY c.id"
+        "SELECT c.id, c.text, d.document_name, s.path FROM chunks c JOIN documents d ON d.version_key = c.version_key JOIN sections s ON s.section_id = c.section_id ORDER BY c.id"
     ).fetchall()
     inputs = [window_inputs(embedder, row["document_name"], json.loads(row["path"]), row["text"]) for row in rows]
     vectors, fresh = _embed_chunks(conn, embedder, inputs)

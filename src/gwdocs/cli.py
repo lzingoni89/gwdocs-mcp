@@ -3,6 +3,7 @@
 Startup stays fast: Docling (via `gwdocs.ingest`) and sentence-transformers/torch are only loaded by the
 commands that convert PDFs or embed text.
 """
+
 import argparse
 import hashlib
 import json
@@ -95,6 +96,7 @@ class CommandError(Exception):
 
 
 # --- helpers -------------------------------------------------------------------------------------
+
 
 def _library(args) -> Path:
     return Path(args.library).resolve() if args.library else library_dir()
@@ -195,6 +197,7 @@ def _flatten(prefix: str, value) -> list[tuple[str, str]]:
 
 # --- commands ------------------------------------------------------------------------------------
 
+
 def cmd_ingest(args) -> int:
     library = _library(args)
     pdfs, failures = _pdf_paths(args.paths, args.recursive)
@@ -231,8 +234,7 @@ def cmd_ingest(args) -> int:
                         status += f" of {result['duplicate_of']}"
                 blocks, images = _counts(version_dir)
                 print(
-                    f"{manifest['doc_id']}/{manifest['version_id']}  {status}  blocks={blocks} images={images}"
-                    f"  {time.perf_counter() - started:.1f}s  ({pdf.name})",
+                    f"{manifest['doc_id']}/{manifest['version_id']}  {status}  blocks={blocks} images={images}  {time.perf_counter() - started:.1f}s  ({pdf.name})",
                     flush=True,
                 )
             except Exception as exc:  # one broken PDF must not stop the batch
@@ -274,8 +276,7 @@ def cmd_reindex(args) -> int:
             print(f"rebuilt vectors for {rebuild_vectors(conn, embedder)} chunks")
             return 0
         if upgrade_index(conn, embedder):
-            print(f"upgrading the index to format v{INDEX_FORMAT}: re-indexing every version (cached embeddings are reused)",
-                  file=sys.stderr, flush=True)
+            print(f"upgrading the index to format v{INDEX_FORMAT}: re-indexing every version (cached embeddings are reused)", file=sys.stderr, flush=True)
         return _print_report(sync_library(conn, _library(args), embedder, force=True), args.json)
 
 
@@ -288,11 +289,7 @@ def cmd_list(args) -> int:
     if not docs:
         print("no documents indexed")
         return 0
-    rows = [
-        [d["version_key"], d["status"], d["release"] or "-", d["revision"] or "-", ", ".join(d["products"]) or "-",
-         d["pipeline_version"] or "-", d["chunks"]]
-        for d in docs
-    ]
+    rows = [[d["version_key"], d["status"], d["release"] or "-", d["revision"] or "-", ", ".join(d["products"]) or "-", d["pipeline_version"] or "-", d["chunks"]] for d in docs]
     _table(rows, ["VERSION", "STATUS", "RELEASE", "REVISION", "PRODUCTS", "PIPELINE", "CHUNKS"])
     return 0
 
@@ -301,8 +298,14 @@ def cmd_search(args) -> int:
     product = normalize_products([args.product])[0] if args.product else None
     with _connect(args) as conn:
         hits = search(
-            conn, args.query, make_embedder(), doc_id=args.doc, release=args.release, product=product,
-            include_superseded=args.all_versions, limit=args.limit,
+            conn,
+            args.query,
+            make_embedder(),
+            doc_id=args.doc,
+            release=args.release,
+            product=product,
+            include_superseded=args.all_versions,
+            limit=args.limit,
         )
     if args.json:
         _print_json([asdict(hit) for hit in hits])
@@ -384,10 +387,7 @@ def cmd_remove(args) -> int:
         return 1
     with _connect(args) as conn:
         result = remove_document_version(conn, _library(args), args.version_key, delete_files=args.delete_files)
-    print(
-        f"{result['version_key']}: {'removed from index' if result['removed_from_index'] else 'was not indexed'}"
-        f"{', files deleted' if result['deleted_files'] else ''}"
-    )
+    print(f"{result['version_key']}: {'removed from index' if result['removed_from_index'] else 'was not indexed'}{', files deleted' if result['deleted_files'] else ''}")
     return 0
 
 
@@ -466,10 +466,7 @@ def cmd_rules_list(args) -> int:
     if not rulesets:
         print("no rulesets imported")
     else:
-        rows = [
-            [r["language"], r["version"], r["status"], r["imported_at"] or "-", r["rules"], r["reference_rules"], r["internal_api"], r["warnings"]]
-            for r in rulesets
-        ]
+        rows = [[r["language"], r["version"], r["status"], r["imported_at"] or "-", r["rules"], r["reference_rules"], r["internal_api"], r["warnings"]] for r in rulesets]
         _table(rows, ["LANGUAGE", "VERSION", "STATUS", "IMPORTED", "RULES", "REFERENCE", "INTERNAL_API", "WARNINGS"])
     schemas = list_pcf_schemas(library)
     if schemas:
@@ -511,8 +508,7 @@ PCF_SCHEMA = "pcf.xsd"
 def _validate_pcf(args, path: Path, library: Path) -> tuple[dict, str]:
     schema = pcf_schema(library, args.product)
     if schema is None:
-        raise CommandError(f"no PCF schema imported into {library}; import an application directory with "
-                           "`gwdocs rules import <application directory>`")
+        raise CommandError(f"no PCF schema imported into {library}; import an application directory with `gwdocs rules import <application directory>`")
     try:
         validation = validate_metadata(schema["path"], path.read_bytes(), PCF, recorded={PCF_SCHEMA: schema.get("sha256")})
     except MissingSchemaError as exc:
@@ -526,8 +522,7 @@ def cmd_rules_validate(args) -> int:
         raise CommandError(f"{args.file}: not found")
     kind = args.kind or metadata_kind(path)
     if kind is None:
-        raise CommandError(f"{args.file}: cannot tell the metadata kind from the extension; pass --kind entity, --kind typelist "
-                           "or --kind pcf")
+        raise CommandError(f"{args.file}: cannot tell the metadata kind from the extension; pass --kind entity, --kind typelist or --kind pcf")
     library = _library(args)
     if kind == PCF:
         result, source = _validate_pcf(args, path, library)
@@ -558,6 +553,7 @@ def _validate_studio_metadata(path: Path, library: Path, kind: str) -> dict:
 
 
 # --- parser --------------------------------------------------------------------------------------
+
 
 def build_parser() -> argparse.ArgumentParser:
     # Global options are accepted before or after the command; SUPPRESS keeps the subcommand copy from
@@ -630,9 +626,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("reingest-stale", cmd_reingest_stale, "Re-ingest stale versions from their source.pdf.")
     p.add_argument("--yes", action="store_true", help="re-ingest (without it, only show the plan)")
 
-    rules_help = ("Cloud Assurance rules and Guidewire Studio inspections: import a Cloud Assurances plugin release or a Guidewire "
-                  "Studio directory, list the imported rulesets, check source files and validate entity and typelist metadata "
-                  "and PCF files.")
+    rules_help = (
+        "Cloud Assurance rules and Guidewire Studio inspections: import a Cloud Assurances plugin release or a Guidewire "
+        "Studio directory, list the imported rulesets, check source files and validate entity and typelist metadata "
+        "and PCF files."
+    )
     p = sub.add_parser("rules", parents=[common], help=rules_help, description=rules_help)
     rules = p.add_subparsers(dest="rules_command", required=True, metavar="ACTION")
 
@@ -641,45 +639,65 @@ def build_parser() -> argparse.ArgumentParser:
         q.set_defaults(func=func)
         return q
 
-    q = rules_command("import", cmd_rules_import,
-                      "Import a Cloud Assurances plugin zip as the current ruleset of its language (the Java-only plugin as the "
-                      "java ruleset; the InsuranceSuite Cloud Assurances plugin zip, whose jar is "
-                      "cloud-assurances-plugin-<studio version>-<version>.jar, as the insurancesuite ruleset of its plugin version, "
-                      "a catalog that rules check does not use), or a Guidewire Studio directory "
-                      "(the application directory, its studio/ or studio/plugins/ directory) as the current studio ruleset. "
-                      "The application directory also stores its PCF schema (modules/pcf.xsd) under the product of "
-                      "modules/configuration/product.properties, one per application. Re-importing a version or a product replaces it.")
-    q.add_argument("source", metavar="ZIP_OR_DIR",
-                   help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip or "
-                        "CloudAssurancesPlugin-<studio version>-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>")
-    q = rules_command("list", cmd_rules_list,
-                      "List imported rulesets (java from the Cloud Assurances plugin, insurancesuite from the InsuranceSuite "
-                      "Cloud Assurances plugin, studio from Guidewire Studio); "
-                      "the last imported one of each language is current. The PCF schemas imported per product follow the table.")
+    q = rules_command(
+        "import",
+        cmd_rules_import,
+        "Import a Cloud Assurances plugin zip as the current ruleset of its language (the Java-only plugin as the "
+        "java ruleset; the InsuranceSuite Cloud Assurances plugin zip, whose jar is "
+        "cloud-assurances-plugin-<studio version>-<version>.jar, as the insurancesuite ruleset of its plugin version, "
+        "a catalog that rules check does not use), or a Guidewire Studio directory "
+        "(the application directory, its studio/ or studio/plugins/ directory) as the current studio ruleset. "
+        "The application directory also stores its PCF schema (modules/pcf.xsd) under the product of "
+        "modules/configuration/product.properties, one per application. Re-importing a version or a product replaces it.",
+    )
+    q.add_argument(
+        "source",
+        metavar="ZIP_OR_DIR",
+        help="the plugin zip, e.g. CloudAssurancesPlugin-Java-<version>.zip or "
+        "CloudAssurancesPlugin-<studio version>-<version>.zip, or the Guidewire Studio directory, e.g. C:/gw/<app>",
+    )
+    q = rules_command(
+        "list",
+        cmd_rules_list,
+        "List imported rulesets (java from the Cloud Assurances plugin, insurancesuite from the InsuranceSuite "
+        "Cloud Assurances plugin, studio from Guidewire Studio); "
+        "the last imported one of each language is current. The PCF schemas imported per product follow the table.",
+    )
     q.add_argument("--json", action="store_true", help="print JSON")
-    q = rules_command("check", cmd_rules_check,
-                      "Check a Java or Gosu file against the current Java plugin ruleset (a text check of imports and qualified names, "
-                      "not the plugin's type analysis); Gosu files are also checked against the Guidewire Studio inspections of the "
-                      "current studio ruleset (text patterns without type information), and either ruleset is enough for them. "
-                      "Exits 1 when there are findings.")
+    q = rules_command(
+        "check",
+        cmd_rules_check,
+        "Check a Java or Gosu file against the current Java plugin ruleset (a text check of imports and qualified names, "
+        "not the plugin's type analysis); Gosu files are also checked against the Guidewire Studio inspections of the "
+        "current studio ruleset (text patterns without type information), and either ruleset is enough for them. "
+        "Exits 1 when there are findings.",
+    )
     q.add_argument("file", metavar="FILE", help="the source file")
     q.add_argument("--language", choices=SOURCE_LANGUAGES, help="source language (default: from the extension: .java, .gs/.gsx/.gst)")
     q.add_argument("--product", metavar="P", help="the product the code is for, e.g. IntegrationGateway (rules for other products are skipped)")
-    q.add_argument("--no-style", dest="style", action="store_false",
-                   help="leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, "
-                        "XT-019 private field name), which are on by default")
+    q.add_argument(
+        "--no-style",
+        dest="style",
+        action="store_false",
+        help="leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, XT-019 private field name), which are on by default",
+    )
     q.add_argument("--json", action="store_true", help="print JSON")
-    q = rules_command("validate", cmd_rules_validate,
-                      "Validate an entity (.eti, .etx, .eto) or typelist (.tti, .ttx, .tix) metadata file against the metadata schema "
-                      "of the current studio ruleset (datamodel.xsd or typelists.xsd), or a PCF file (.pcf) against the pcf.xsd "
-                      "imported with its application. It checks the structure only, not whether the entities, typelists or columns "
-                      "it references exist, nor PCF widget ids, referenced PCF files, entities or Gosu expressions inside attributes. "
-                      "Exits 1 when the file is not valid.")
+    q = rules_command(
+        "validate",
+        cmd_rules_validate,
+        "Validate an entity (.eti, .etx, .eto) or typelist (.tti, .ttx, .tix) metadata file against the metadata schema "
+        "of the current studio ruleset (datamodel.xsd or typelists.xsd), or a PCF file (.pcf) against the pcf.xsd "
+        "imported with its application. It checks the structure only, not whether the entities, typelists or columns "
+        "it references exist, nor PCF widget ids, referenced PCF files, entities or Gosu expressions inside attributes. "
+        "Exits 1 when the file is not valid.",
+    )
     q.add_argument("file", metavar="FILE", help="the metadata or PCF file")
     q.add_argument("--kind", choices=METADATA_KINDS, help="metadata kind (default: from the extension)")
-    q.add_argument("--product", metavar="P",
-                   help="for a PCF file, the product whose PCF schema to use, e.g. ClaimCenter (default: the only product "
-                        "imported); ignored for entity and typelist files")
+    q.add_argument(
+        "--product",
+        metavar="P",
+        help="for a PCF file, the product whose PCF schema to use, e.g. ClaimCenter (default: the only product imported); ignored for entity and typelist files",
+    )
     q.add_argument("--json", action="store_true", help="print JSON")
     return parser
 
@@ -695,8 +713,7 @@ def _utf8_console() -> None:
 def main(argv: list[str] | None = None) -> int:
     _utf8_console()
     args = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, stream=sys.stderr,
-                        format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
     try:
         return args.func(args)
     except (CommandError, KeyError, ValueError, OSError, SearchIndexError) as exc:

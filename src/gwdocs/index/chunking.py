@@ -1,4 +1,5 @@
 """Group ordered blocks into search chunks that respect sections, headings, code and tables."""
+
 from dataclasses import dataclass
 
 TARGET_CHARS = 1800

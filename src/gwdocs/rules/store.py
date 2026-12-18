@@ -7,6 +7,7 @@ its plugin version; a Guidewire Studio import, language `studio`, keeps the rule
 The current ruleset of a language is the last imported one, whatever its version; re-importing the same
 zip keeps its import time, so it keeps its place (the same rule as document versions).
 """
+
 import hashlib
 import json
 import shutil
@@ -43,11 +44,7 @@ def ruleset_dirs(library) -> list[Path]:
     root = rules_dir(library)
     if not root.is_dir():
         return []
-    return sorted(
-        path.parent
-        for path in root.glob(f"*/*/{RULESET_FILE}")
-        if path.is_file() and not any(part.startswith(".") for part in path.parent.relative_to(root).parts)
-    )
+    return sorted(path.parent for path in root.glob(f"*/*/{RULESET_FILE}") if path.is_file() and not any(part.startswith(".") for part in path.parent.relative_to(root).parts))
 
 
 def read_ruleset(path) -> dict:
@@ -72,11 +69,16 @@ def list_rulesets(library) -> list[dict]:
     loaded.sort(key=lambda item: item[1]["language"])
     return [
         {
-            "language": ruleset["language"], "version": ruleset["version"],
+            "language": ruleset["language"],
+            "version": ruleset["version"],
             "status": "current" if current[ruleset["language"]] is ruleset else "superseded",
-            "imported_at": ruleset.get("imported_at"), "plugin_id": ruleset.get("plugin_id"),
-            "rules": len(ruleset.get("rules", [])), "reference_rules": len(ruleset.get("reference_rules", [])),
-            "internal_api": len(ruleset.get("internal_api", {})), "warnings": len(ruleset.get("warnings", [])), "path": path,
+            "imported_at": ruleset.get("imported_at"),
+            "plugin_id": ruleset.get("plugin_id"),
+            "rules": len(ruleset.get("rules", [])),
+            "reference_rules": len(ruleset.get("reference_rules", [])),
+            "internal_api": len(ruleset.get("internal_api", {})),
+            "warnings": len(ruleset.get("warnings", [])),
+            "path": path,
         }
         for path, ruleset in loaded
     ]
@@ -117,10 +119,19 @@ def insurancesuite_summary(ruleset: dict, language: str) -> dict:
     `language` (any case) or that have none, each with id, title, language, standard, level, description and
     `checked: false` (check_code does not check them)."""
     wanted = language.casefold()
-    rules = [{
-        "id": rule["id"], "title": rule.get("title"), "language": rule.get("language"), "standard": rule.get("standard"),
-        "level": rule.get("level"), "description": rule.get("description"), "checked": False,
-    } for rule in ruleset.get("rules", []) if not rule.get("language") or rule["language"].casefold() == wanted]
+    rules = [
+        {
+            "id": rule["id"],
+            "title": rule.get("title"),
+            "language": rule.get("language"),
+            "standard": rule.get("standard"),
+            "level": rule.get("level"),
+            "description": rule.get("description"),
+            "checked": False,
+        }
+        for rule in ruleset.get("rules", [])
+        if not rule.get("language") or rule["language"].casefold() == wanted
+    ]
     return {"version": ruleset.get("version"), "studio_version": ruleset.get("studio_version"), "rules": rules}
 
 
@@ -201,10 +212,17 @@ def import_plugin(zip_path, library, *, now: str | None = None) -> dict:
         previous = {}
     now = now or datetime.now(UTC).isoformat(timespec="microseconds")
     ruleset = {
-        "schema": RULESET_SCHEMA, "plugin_id": parsed["plugin_id"], "language": parsed["language"], "version": parsed["version"],
+        "schema": RULESET_SCHEMA,
+        "plugin_id": parsed["plugin_id"],
+        "language": parsed["language"],
+        "version": parsed["version"],
         **({"studio_version": parsed["studio_version"]} if parsed["language"] == INSURANCESUITE else {}),
-        "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "rules": parsed["rules"],
-        "reference_rules": parsed["reference_rules"], "internal_api": parsed["internal_api"], "settings": parsed["settings"],
+        "imported_at": import_time(previous, sha256, now),
+        "source_sha256": sha256,
+        "rules": parsed["rules"],
+        "reference_rules": parsed["reference_rules"],
+        "internal_api": parsed["internal_api"],
+        "settings": parsed["settings"],
         "warnings": parsed["warnings"],
     }
     status = "reimported" if target.exists() else "imported"
@@ -222,8 +240,12 @@ def _import_pcf(pcf: dict, library, now: str) -> dict:
         previous = {}
     unchanged = isinstance(previous, dict) and previous.get("sha256") == sha256 and previous.get("imported_at")
     schema = {
-        "schema": PCF_SCHEMA_VERSION, "product": pcf["product"], "product_code": pcf["product_code"], "app_version": pcf["app_version"],
-        "sha256": sha256, "imported_at": previous["imported_at"] if unchanged else now,
+        "schema": PCF_SCHEMA_VERSION,
+        "product": pcf["product"],
+        "product_code": pcf["product_code"],
+        "app_version": pcf["app_version"],
+        "sha256": sha256,
+        "imported_at": previous["imported_at"] if unchanged else now,
     }
     status = "reimported" if target.exists() else "imported"
     _write_dir(target, {PCF_SCHEMA_FILE: data, PCF_SCHEMA_JSON: json.dumps(schema, ensure_ascii=False, indent=2).encode("utf-8")})
@@ -250,11 +272,21 @@ def import_studio(directory, library, *, now: str | None = None) -> dict:
         previous = {}
     now = now or datetime.now(UTC).isoformat(timespec="microseconds")
     ruleset = {
-        "schema": RULESET_SCHEMA, "plugin_id": STUDIO_PLUGIN_ID, "language": STUDIO_LANGUAGE, "version": parsed["version"],
-        "imported_at": import_time(previous, sha256, now), "source_sha256": sha256, "sources": sources, "rules": parsed["rules"],
-        "reference_rules": [], "internal_api": {}, "settings": {}, "conventions": parsed["conventions"],
+        "schema": RULESET_SCHEMA,
+        "plugin_id": STUDIO_PLUGIN_ID,
+        "language": STUDIO_LANGUAGE,
+        "version": parsed["version"],
+        "imported_at": import_time(previous, sha256, now),
+        "source_sha256": sha256,
+        "sources": sources,
+        "rules": parsed["rules"],
+        "reference_rules": [],
+        "internal_api": {},
+        "settings": {},
+        "conventions": parsed["conventions"],
         "gosu_errors": parsed["gosu_errors"],
-        "schemas": {name: hashlib.sha256(data).hexdigest() for name, data in parsed["schemas"].items()}, "warnings": parsed["warnings"],
+        "schemas": {name: hashlib.sha256(data).hexdigest() for name, data in parsed["schemas"].items()},
+        "warnings": parsed["warnings"],
     }
     status = "reimported" if target.exists() else "imported"
     files = {RULESET_FILE: json.dumps(ruleset, ensure_ascii=False, indent=2).encode("utf-8")}

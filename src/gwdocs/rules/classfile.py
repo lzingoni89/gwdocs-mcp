@@ -1,4 +1,5 @@
 """Read the string constants of a Java class file from its constant pool; no bytecode is read."""
+
 import struct
 
 _MAGIC = b"\xca\xfe\xba\xbe"
@@ -29,7 +30,7 @@ def read_class_strings(data: bytes) -> list[str]:
             offset += 1
             if tag == _UTF8:
                 (length,) = struct.unpack_from(">H", data, offset)
-                raw = data[offset + 2:offset + 2 + length]
+                raw = data[offset + 2 : offset + 2 + length]
                 if len(raw) != length:
                     raise IndexError
                 utf8[index] = _decode_modified_utf8(raw)

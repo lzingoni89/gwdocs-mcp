@@ -1,4 +1,5 @@
 """End-to-end ingestion of one PDF into `<out_root>/<doc_id>/<version_id>/`."""
+
 import json
 import sys
 import time
@@ -104,11 +105,7 @@ def ingest_pdf(pdf_path, out_root, pages: list[int] | None = None, products: lis
         for first, last in page_runs(selected):
             run_started = time.perf_counter()
             result = converter.convert(pdf_path, page_range=(first, last))
-            run_blocks = [
-                b
-                for b in extract_blocks(result.document, pdf)
-                if not (b.kind == "paragraph" and running_header and normalize_title(b.text) == running_header)
-            ]
+            run_blocks = [b for b in extract_blocks(result.document, pdf) if not (b.kind == "paragraph" and running_header and normalize_title(b.text) == running_header)]
             assign_section_paths(run_blocks, tracker)
             blocks.extend(run_blocks)
             _log(f"{meta.doc_id}: pages {first}-{last} -> {len(run_blocks)} blocks in {time.perf_counter() - run_started:.1f}s")

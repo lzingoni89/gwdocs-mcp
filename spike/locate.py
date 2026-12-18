@@ -1,4 +1,5 @@
 """Spike: locate probe pages and summarize PDF structure."""
+
 import sys
 
 import pymupdf

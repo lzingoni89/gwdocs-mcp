@@ -4,6 +4,7 @@ of their application.
 
 Kept free of Docling, torch, SQLite and lxml (loaded only when validating metadata) so the CLI and the MCP server load it cheaply.
 """
+
 from gwdocs.rules.checker import (
     LIMITS,
     MISSING_GOSU_RULESET,

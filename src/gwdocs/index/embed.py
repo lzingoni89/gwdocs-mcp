@@ -1,4 +1,5 @@
 """Embedding models behind a small protocol so tests can use a fast deterministic fake."""
+
 import re
 from typing import Protocol
 

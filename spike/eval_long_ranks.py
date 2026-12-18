@@ -6,6 +6,7 @@ contains `needle`, so it survives re-chunking (chunk ids change when tables are 
 Prints the target's rank in hybrid search (top 50), the lexical (FTS) leg and the semantic leg, plus how many
 targets land in the top 3 / top 8 (the MCP default limit). Never prints chunk text.
 """
+
 import json
 import sys
 from contextlib import closing
@@ -31,11 +32,9 @@ print(f"{'part':4}  {'hybrid':>6} {'lex':>5} {'sem':>5}  query")
 with closing(open_index(index_path())) as conn:
     clauses, params = _filters(None, None, None, False)
     for case in cases:
-        rowid = next((r["id"] for r in conn.execute("SELECT id, text FROM chunks WHERE section_id = ? ORDER BY id",
-                                                     (case["section_id"],)) if case["needle"] in r["text"]), None)
+        rowid = next((r["id"] for r in conn.execute("SELECT id, text FROM chunks WHERE section_id = ? ORDER BY id", (case["section_id"],)) if case["needle"] in r["text"]), None)
         hits = search(conn, case["query"], embedder, limit=50)
-        hybrid = next((i + 1 for i, h in enumerate(hits)
-                       if h.section_id == case["section_id"] and case["needle"] in h.text), None)
+        hybrid = next((i + 1 for i, h in enumerate(hits) if h.section_id == case["section_id"] and case["needle"] in h.text), None)
         lex = rank(_lexical(conn, case["query"], clauses, params), rowid)
         sem = rank(_semantic(conn, embedder.embed_query(case["query"]), clauses, params, False), rowid)
         totals.setdefault(case["part"], []).append(hybrid)

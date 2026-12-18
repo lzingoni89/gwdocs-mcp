@@ -1,4 +1,5 @@
 """Rebuild code block layout from PyMuPDF spans and guess the code language."""
+
 import json
 import re
 from statistics import median
@@ -37,9 +38,7 @@ def page_spans(page: pymupdf.Page, rect: pymupdf.Rect) -> list[dict]:
 
 def is_monospace(spans: list[dict]) -> bool:
     """True when every non-blank span uses a monospaced font."""
-    return bool(spans) and all(
-        s["flags"] & pymupdf.TEXT_FONT_MONOSPACED or re.search(r"mono|courier|consolas", s["font"], re.I) for s in spans
-    )
+    return bool(spans) and all(s["flags"] & pymupdf.TEXT_FONT_MONOSPACED or re.search(r"mono|courier|consolas", s["font"], re.I) for s in spans)
 
 
 def to_spans(raw_spans: list[dict]) -> list[Span]:
@@ -136,9 +135,7 @@ def detect_language(code: str) -> str:
         return "java"
     if re.search(r"^\s*(\$ |\./gradlew|gradlew|export |curl |cd |git |mvn |#!/bin/)", code, re.M):
         return "bash"
-    if lines and sum(bool(re.match(r"^\s*[\w.\-]+\s*[=:]\s*\S", line)) for line in lines) / len(lines) >= 0.6 and all(
-        "=" in line or ":" not in line for line in lines
-    ):
+    if lines and sum(bool(re.match(r"^\s*[\w.\-]+\s*[=:]\s*\S", line)) for line in lines) / len(lines) >= 0.6 and all("=" in line or ":" not in line for line in lines):
         return "properties"
     if lines and sum(bool(re.match(r"^\s*(- )?[\w.\-\"']+:(\s|$)", line)) for line in lines) / len(lines) >= 0.6:
         return "yaml"

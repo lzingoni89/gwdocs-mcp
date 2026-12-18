@@ -7,6 +7,7 @@ Usage: compare_ingest.py OLD_VERSION_DIR NEW_VERSION_DIR [RANGES] [EXAMPLES]
 Blocks are aligned page by page in reading order (sequence alignment on text hashes); blocks still
 unmatched are then paired by text hash across pages (moved, same text). Changed pairs are classified.
 """
+
 import difflib
 import hashlib
 import json
@@ -58,7 +59,7 @@ def snippet(old: str, new: str) -> str:
     matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag != "equal":
-            return f"{tag}: {old[max(i1 - 8, 0):i2 + 8][:30]!r} -> {new[max(j1 - 8, 0):j2 + 8][:30]!r}"
+            return f"{tag}: {old[max(i1 - 8, 0) : i2 + 8][:30]!r} -> {new[max(j1 - 8, 0) : j2 + 8][:30]!r}"
     return ""
 
 

@@ -6,6 +6,7 @@ Each takes its class and method names from the `patterns` the importer read from
 `runWithNewBundle` is the one name held here. Three style inspections (redundant semicolon, line length, private
 variable name) need no names. There is no type information, so false positives and misses are possible.
 """
+
 import re
 from bisect import bisect_right
 
@@ -27,8 +28,16 @@ STUDIO_LIMITS = (
 STUDIO_SOURCE_LANGUAGES = ("gosu",)
 STUDIO_STYLE_CHECKS = ("redundant_semicolon", "line_length", "private_var_name")
 STUDIO_CHECKS = (
-    "new_date", "where_then_filter", "where_count", "select_then_filter", "query_intersect",
-    "new_entity_bundle", "explicit_commit", "big_number", "big_number_value_of", "driver_manager",
+    "new_date",
+    "where_then_filter",
+    "where_count",
+    "select_then_filter",
+    "query_intersect",
+    "new_entity_bundle",
+    "explicit_commit",
+    "big_number",
+    "big_number_value_of",
+    "driver_manager",
     *STUDIO_STYLE_CHECKS,
 )
 # The right margin the Line is too long inspection reports (`121/120`); the plugin holds it in no string constant.
@@ -87,7 +96,7 @@ class _Text:
     def argument(self, opening: int) -> str | None:
         """The text of the argument list opened at `opening`, comments blanked and strings kept; None when unclosed."""
         close = _closing(self.bare, opening, "(", ")")
-        return None if close is None else self.code[opening + 1:close].strip()
+        return None if close is None else self.code[opening + 1 : close].strip()
 
 
 def _patterns(rule: dict) -> dict:
@@ -271,7 +280,7 @@ def _line_length(rule: dict, text: _Text):
 def _type_body(bare: str, opening: int) -> bool:
     """Whether the `{` at `opening` opens a class body: a type declaration or an anonymous class `new T(...) {`."""
     reach = max(bare.rfind("{", 0, opening), bare.rfind("}", 0, opening), bare.rfind(";", 0, opening), opening - _HEADER_REACH)
-    header = bare[reach + 1:opening].rstrip()
+    header = bare[reach + 1 : opening].rstrip()
     if _TYPE_HEADER.search(header):
         return True
     if not header.endswith(")"):
@@ -288,8 +297,9 @@ def _type_body(bare: str, opening: int) -> bool:
 def _fields(text: _Text):
     """Each `var` declared directly in a class body, with the modifiers written before it."""
     bodies: list[bool] = []
-    events = sorted([(match.start(), match) for match in _VAR.finditer(text.bare)]
-                    + [(index, char) for index, char in enumerate(text.bare) if char in "{}"], key=lambda event: event[0])
+    events = sorted(
+        [(match.start(), match) for match in _VAR.finditer(text.bare)] + [(index, char) for index, char in enumerate(text.bare) if char in "{}"], key=lambda event: event[0]
+    )
     for position, event in events:
         if event == "{":
             bodies.append(_type_body(text.bare, position))
@@ -309,10 +319,18 @@ def _private_var_name(rule: dict, text: _Text):
 
 
 CHECKS = {
-    "new_date": _new_date, "where_then_filter": _where_then_filter, "where_count": _where_count,
-    "select_then_filter": _select_then_filter, "query_intersect": _query_intersect, "new_entity_bundle": _new_entity_bundle,
-    "explicit_commit": _explicit_commit, "big_number": _big_number, "big_number_value_of": _big_number_value_of,
-    "driver_manager": _driver_manager, "redundant_semicolon": _redundant_semicolon, "line_length": _line_length,
+    "new_date": _new_date,
+    "where_then_filter": _where_then_filter,
+    "where_count": _where_count,
+    "select_then_filter": _select_then_filter,
+    "query_intersect": _query_intersect,
+    "new_entity_bundle": _new_entity_bundle,
+    "explicit_commit": _explicit_commit,
+    "big_number": _big_number,
+    "big_number_value_of": _big_number_value_of,
+    "driver_manager": _driver_manager,
+    "redundant_semicolon": _redundant_semicolon,
+    "line_length": _line_length,
     "private_var_name": _private_var_name,
 }
 
@@ -349,11 +367,20 @@ def studio_findings(ruleset: dict, code: str, *, style: bool = True) -> list[dic
 def studio_summary(ruleset: dict) -> dict:
     """The Studio ruleset for an agent: each inspection with whether `check_code` checks it, and `style: true`
     on the inspections whose check is a style check."""
-    rules = [{
-        "id": rule["id"], "title": rule.get("title"), "group": rule.get("group"), "language": rule.get("language"),
-        "level": rule.get("level"), "enabled_by_default": rule.get("enabled_by_default"), "description": rule.get("description"),
-        "checked": studio_rule_checked(rule), **({"style": True} if rule.get("check") in STUDIO_STYLE_CHECKS else {}),
-    } for rule in ruleset.get("rules", [])]
+    rules = [
+        {
+            "id": rule["id"],
+            "title": rule.get("title"),
+            "group": rule.get("group"),
+            "language": rule.get("language"),
+            "level": rule.get("level"),
+            "enabled_by_default": rule.get("enabled_by_default"),
+            "description": rule.get("description"),
+            "checked": studio_rule_checked(rule),
+            **({"style": True} if rule.get("check") in STUDIO_STYLE_CHECKS else {}),
+        }
+        for rule in ruleset.get("rules", [])
+    ]
     return {"version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules}
 
 
@@ -401,13 +428,14 @@ def lookup_gosu_error(ruleset: dict, text: str, limit: int = GOSU_ERROR_LIMIT) -
             found = _shared_words(catalog, wanted)
     limit = max(1, int(limit))
     return {
-        "version": ruleset.get("version"), "text": text,
-        "matches": [{"key": key, "message": catalog[key]} for key in found[:limit]], "truncated": len(found) > limit,
+        "version": ruleset.get("version"),
+        "text": text,
+        "matches": [{"key": key, "message": catalog[key]} for key in found[:limit]],
+        "truncated": len(found) > limit,
     }
 
 
-def check_all(ruleset: dict | None, studio: dict | None, code: str, language: str, product: str | None = None,
-              path: str | None = None, *, style: bool = True) -> dict:
+def check_all(ruleset: dict | None, studio: dict | None, code: str, language: str, product: str | None = None, path: str | None = None, *, style: bool = True) -> dict:
     """Findings of `code` against the Cloud Assurance `ruleset` and, for Gosu, the Studio inspections of `studio`.
 
     Java needs `ruleset` and never runs the Studio checks; Gosu needs either. Returns `{"ruleset_version",
@@ -423,6 +451,8 @@ def check_all(ruleset: dict | None, studio: dict | None, code: str, language: st
     assurance = check_code(ruleset, code, language, product=product, path=path) if ruleset else None
     findings = (assurance["findings"] if assurance else []) + studio_findings(studio, code, style=style)
     return {
-        "ruleset_version": assurance["ruleset_version"] if assurance else None, "studio_version": studio.get("version"),
-        "findings": _ordered(findings), "limits": " ".join(part for part in (assurance and assurance["limits"], STUDIO_LIMITS) if part),
+        "ruleset_version": assurance["ruleset_version"] if assurance else None,
+        "studio_version": studio.get("version"),
+        "findings": _ordered(findings),
+        "limits": " ".join(part for part in (assurance and assurance["limits"], STUDIO_LIMITS) if part),
     }

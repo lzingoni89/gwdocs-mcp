@@ -5,6 +5,7 @@ stderr, and while serving the SDK points fd 1 at stderr so stray prints cannot c
 Startup stays light (no Docling, no torch); the embedding model loads on the first search, or earlier
 in a background thread unless `GWDOCS_MCP_WARMUP=0`, and then stays warm.
 """
+
 import os
 
 # Before anything can import transformers/sentence-transformers: no progress bars or chatter.
@@ -104,10 +105,7 @@ MISSING_INDEX = (
 )
 
 
-MISSING_RULESET = (
-    "No Cloud Assurance ruleset has been imported into {library}. Ask the user to import the Cloud Assurances plugin "
-    "with `gwdocs rules import <zip>`."
-)
+MISSING_RULESET = "No Cloud Assurance ruleset has been imported into {library}. Ask the user to import the Cloud Assurances plugin with `gwdocs rules import <zip>`."
 
 MISSING_GOSU_RULESET = (
     "No Cloud Assurance or Guidewire Studio ruleset has been imported into {library}. Ask the user to import the Cloud "
@@ -255,9 +253,7 @@ class DocsService:
                 if version is None:
                     raise missing
                 if int(version) != SCHEMA_VERSION:
-                    raise ToolError(
-                        f"index schema v{version} != expected v{SCHEMA_VERSION}; ask the user to run `gwdocs reindex`"
-                    )
+                    raise ToolError(f"index schema v{version} != expected v{SCHEMA_VERSION}; ask the user to run `gwdocs reindex`")
                 check_format(conn)  # an older-format index asks for `gwdocs reindex` instead of mixing formats
                 yield conn
         except (SearchIndexError, sqlite3.Error) as exc:
@@ -275,33 +271,42 @@ class DocsService:
 
     # --- tools -------------------------------------------------------------------------------------
 
-    def search_docs(self, query: str, product: str | None = None, release: str | None = None, doc_id: str | None = None,
-                    include_superseded: bool = False, limit: int = DEFAULT_LIMIT) -> dict:
+    def search_docs(
+        self, query: str, product: str | None = None, release: str | None = None, doc_id: str | None = None, include_superseded: bool = False, limit: int = DEFAULT_LIMIT
+    ) -> dict:
         if not query or not query.strip():
             raise ToolError("query must not be empty")
         products = normalize_products([product]) if product else []
         limit = max(1, min(int(limit), MAX_LIMIT))
         with self._read() as conn, self._embed_lock:
             embedder = self._ready_embedder()
-            hits = search(conn, query, embedder, doc_id=doc_id or None, release=release or None,
-                          product=products[0] if products else None, include_superseded=include_superseded, limit=limit)
+            hits = search(
+                conn, query, embedder, doc_id=doc_id or None, release=release or None, product=products[0] if products else None, include_superseded=include_superseded, limit=limit
+            )
         results = []
         for rank, hit in enumerate(hits, start=1):
             text, truncated = _truncate(hit.text)
-            results.append({
-                "rank": rank, "score": round(hit.score, 4), "document_name": hit.document_name,
-                "doc_id": hit.version_key.split("/", 1)[0], "release": hit.release, "version_key": hit.version_key,
-                "section_id": hit.section_id, "section_path": " > ".join(hit.section_path),
-                "pages": _pages(hit.page_start, hit.page_end), "text": text, "truncated": truncated,
-            })
+            results.append(
+                {
+                    "rank": rank,
+                    "score": round(hit.score, 4),
+                    "document_name": hit.document_name,
+                    "doc_id": hit.version_key.split("/", 1)[0],
+                    "release": hit.release,
+                    "version_key": hit.version_key,
+                    "section_id": hit.section_id,
+                    "section_path": " > ".join(hit.section_path),
+                    "pages": _pages(hit.page_start, hit.page_end),
+                    "text": text,
+                    "truncated": truncated,
+                }
+            )
         data: dict = {"hits": results}
         if not results:
-            data["hint"] = ("no results; try other wording or an exact identifier, drop filters, "
-                            "or set include_superseded=true")
+            data["hint"] = "no results; try other wording or an exact identifier, drop filters, or set include_superseded=true"
         return data
 
-    def get_section(self, section_id: str, include_subsections: bool = False, offset: int = 0,
-                    max_chars: int = DEFAULT_SECTION_CHARS) -> dict:
+    def get_section(self, section_id: str, include_subsections: bool = False, offset: int = 0, max_chars: int = DEFAULT_SECTION_CHARS) -> dict:
         max_chars = max(MIN_SECTION_CHARS, min(int(max_chars), MAX_SECTION_CHARS))
         with self._read() as conn:
             try:
@@ -313,13 +318,21 @@ class DocsService:
             raise ToolError(f"offset {offset} is outside the section markdown (0..{max(len(markdown) - 1, 0)})")
         text, next_offset = slice_markdown(markdown, offset, max_chars)
         return {
-            "section_id": section["section_id"], "title": section["title"], "path": " > ".join(section["path"]),
-            "document_name": section["document_name"], "doc_id": section["doc_id"], "release": section["release"],
-            "version_key": section["version_key"], "pages": _pages(section["page_start"], section["page_end"]),
+            "section_id": section["section_id"],
+            "title": section["title"],
+            "path": " > ".join(section["path"]),
+            "document_name": section["document_name"],
+            "doc_id": section["doc_id"],
+            "release": section["release"],
+            "version_key": section["version_key"],
+            "pages": _pages(section["page_start"], section["page_end"]),
             "parent_section_id": section["parent"]["section_id"] if section["parent"] else None,
             "children": [{"section_id": c["section_id"], "title": c["title"]} for c in section["children"]],
-            "include_subsections": include_subsections, "offset": offset, "total_chars": len(markdown),
-            "next_offset": next_offset, "markdown": text,
+            "include_subsections": include_subsections,
+            "offset": offset,
+            "total_chars": len(markdown),
+            "next_offset": next_offset,
+            "markdown": text,
         }
 
     def get_page(self, version_key: str, page: int) -> dict:
@@ -330,8 +343,11 @@ class DocsService:
                 raise ToolError(f"page {page} is out of range 1..{page_count or '?'} for {version_key}")
             result = get_page(conn, version_key, page)
         data = {
-            "version_key": version_key, "document_name": result["document_name"], "release": doc["release"],
-            "page": page, "page_count": page_count,
+            "version_key": version_key,
+            "document_name": result["document_name"],
+            "release": doc["release"],
+            "page": page,
+            "page_count": page_count,
             "sections": [{"section_id": s["section_id"], "path": " > ".join(s["path"])} for s in result["sections"]],
             "markdown": result["markdown"],
         }
@@ -342,11 +358,9 @@ class DocsService:
     def list_documents(self) -> dict:
         with self._read() as conn:
             docs = list_documents(conn)
-        data: dict = {"documents": [
-            {key: d[key] for key in ("version_key", "doc_id", "document_name", "status", "release", "revision",
-                                     "products", "page_count", "chunks")}
-            for d in docs
-        ]}
+        data: dict = {
+            "documents": [{key: d[key] for key in ("version_key", "doc_id", "document_name", "status", "release", "revision", "products", "page_count", "chunks")} for d in docs]
+        }
         if not docs:
             data["hint"] = "the index is empty; ask the user to run `gwdocs ingest <pdf or folder>`"
         return data
@@ -366,8 +380,7 @@ class DocsService:
         max_depth = max(1, min(int(max_depth), MAX_TOC_DEPTH))
         with self._read() as conn:
             doc = self._document(conn, version_key)
-            indexed = {row[0]: row for row in conn.execute(
-                "SELECT section_id, path, title, page_start FROM sections WHERE version_key = ? ORDER BY ord", (version_key,))}
+            indexed = {row[0]: row for row in conn.execute("SELECT section_id, path, title, page_start FROM sections WHERE version_key = ? ORDER BY ord", (version_key,))}
         toc = json.loads(doc["manifest"]).get("toc") or []
         if toc:
             entries = [(tuple(e["path"]), e["title"], e["page"]) for e in toc]
@@ -388,8 +401,7 @@ class DocsService:
                 (parent[0].setdefault("children", []) if parent else roots).append(node)
             elif parent and parent[2]:
                 parent[0]["children_omitted"] = parent[0].get("children_omitted", 0) + 1
-        return {"version_key": version_key, "document_name": doc["document_name"], "release": doc["release"],
-                "source": source, "max_depth": max_depth, "toc": roots}
+        return {"version_key": version_key, "document_name": doc["document_name"], "release": doc["release"], "source": source, "max_depth": max_depth, "toc": roots}
 
 
 class RulesService:
@@ -447,13 +459,11 @@ class RulesService:
             summary[INSURANCESUITE] = insurancesuite_summary(suite, language)
         return summary
 
-    def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None,
-                   style: bool = True) -> dict:
+    def check_code(self, code: str, language: str, product: str | None = None, path: str | None = None, style: bool = True) -> dict:
         ruleset, studio = self._rulesets(language)
         products = normalize_products([product]) if product else []
         try:
-            return check_all(ruleset, studio, code, language, product=products[0] if products else None, path=path or None,
-                             style=style)
+            return check_all(ruleset, studio, code, language, product=products[0] if products else None, path=path or None, style=style)
         except RulesError as exc:
             raise ToolError(str(exc)) from None
 
@@ -512,8 +522,9 @@ class RulesService:
         return lookup_internal_api(self._ruleset("java"), symbol)
 
 
-def build_server(index_file: Path | str | None = None, embedder_factory: Callable[[], Embedder] | None = None,
-                 warmup: bool | None = None, library: Path | str | None = None) -> MCPServer:
+def build_server(
+    index_file: Path | str | None = None, embedder_factory: Callable[[], Embedder] | None = None, warmup: bool | None = None, library: Path | str | None = None
+) -> MCPServer:
     """The `gwdocs` MCP server over `index_file` (default: the configured index) and the rulesets of
     `library` (default: the configured library)."""
     service = DocsService(index_file or index_path(), embedder_factory)
@@ -532,14 +543,20 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
 
     @server.tool(annotations=read_only)
     def search_docs(
-        query: Annotated[str, Field(description="Exact identifiers (class names, properties, endpoints, config keys, "
-                                                "e.g. `allowOverwrite`, `GatewayRouteBuilder`) or a natural-language question.")],
-        product: Annotated[str | None, Field(description="Only documents tagged with this product, e.g. 'PolicyCenter', "
-                                                         "'IntegrationGateway', 'AppEvents'.")] = None,
-        release: Annotated[str | None, Field(description="Exact release string as listed by list_documents. Usually "
-                                                         "omit it: most documents report 'Latest' or none, so it hides "
-                                                         "them. Use only with doc_id + include_superseded to compare "
-                                                         "versions of one document.")] = None,
+        query: Annotated[
+            str,
+            Field(description="Exact identifiers (class names, properties, endpoints, config keys, e.g. `allowOverwrite`, `GatewayRouteBuilder`) or a natural-language question."),
+        ],
+        product: Annotated[str | None, Field(description="Only documents tagged with this product, e.g. 'PolicyCenter', 'IntegrationGateway', 'AppEvents'.")] = None,
+        release: Annotated[
+            str | None,
+            Field(
+                description="Exact release string as listed by list_documents. Usually "
+                "omit it: most documents report 'Latest' or none, so it hides "
+                "them. Use only with doc_id + include_superseded to compare "
+                "versions of one document."
+            ),
+        ] = None,
         doc_id: Annotated[str | None, Field(description="Only this document (doc_id from list_documents).")] = None,
         include_superseded: Annotated[bool, Field(description="Also search older, superseded document versions.")] = False,
         limit: Annotated[int, Field(description=f"Number of hits (1-{MAX_LIMIT}).")] = DEFAULT_LIMIT,
@@ -558,8 +575,7 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
         section_id: Annotated[str, Field(description="section_id from search_docs, get_toc or get_page.")],
         include_subsections: Annotated[bool, Field(description="Also include the markdown of all nested subsections.")] = False,
         offset: Annotated[int, Field(description="Character offset to continue from (the previous next_offset).")] = 0,
-        max_chars: Annotated[int, Field(description="Maximum markdown characters to return "
-                                                    f"({MIN_SECTION_CHARS}-{MAX_SECTION_CHARS}).")] = DEFAULT_SECTION_CHARS,
+        max_chars: Annotated[int, Field(description=f"Maximum markdown characters to return ({MIN_SECTION_CHARS}-{MAX_SECTION_CHARS}).")] = DEFAULT_SECTION_CHARS,
     ) -> TextContent:
         """Read a documentation section as markdown (text, tables, code listings, image references).
 
@@ -591,8 +607,7 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     @server.tool(annotations=read_only)
     def get_image(
         version_key: Annotated[str, Field(description="Document version, '<doc_id>/<version_id>'.")],
-        image_path: Annotated[str, Field(description="Image path relative to the version as written in the markdown, "
-                                                     "e.g. 'images/p13_1.png'.")],
+        image_path: Annotated[str, Field(description="Image path relative to the version as written in the markdown, e.g. 'images/p13_1.png'.")],
     ) -> Image:
         """Fetch an image (diagram, screenshot) referenced from section or page markdown as `![alt](images/...)`."""
         return service.get_image(version_key, image_path)
@@ -600,8 +615,7 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     @server.tool(annotations=read_only)
     def get_toc(
         version_key: Annotated[str, Field(description="Document version, '<doc_id>/<version_id>' from list_documents.")],
-        max_depth: Annotated[int, Field(description=f"Levels to return (1-{MAX_TOC_DEPTH}); deeper entries are "
-                                                    "counted in children_omitted.")] = 3,
+        max_depth: Annotated[int, Field(description=f"Levels to return (1-{MAX_TOC_DEPTH}); deeper entries are counted in children_omitted.")] = 3,
     ) -> TextContent:
         """Table of contents of a document version as a tree of titles, pages and section_ids, to browse a
         document without searching. Read an entry with get_section(section_id); entries whose section_id is
@@ -611,10 +625,15 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
 
     @server.tool(annotations=read_only)
     def list_assurance_rules(
-        language: Annotated[str, Field(description="Source language of the code to write: 'java' or 'gosu' (both use the "
-                                                   "current Java plugin ruleset; 'gosu' also lists the Guidewire Studio "
-                                                   "inspections), or 'xml', 'json' or 'yaml' (only the InsuranceSuite "
-                                                   "Cloud Assurance rules of that language).")] = "java",
+        language: Annotated[
+            str,
+            Field(
+                description="Source language of the code to write: 'java' or 'gosu' (both use the "
+                "current Java plugin ruleset; 'gosu' also lists the Guidewire Studio "
+                "inspections), or 'xml', 'json' or 'yaml' (only the InsuranceSuite "
+                "Cloud Assurance rules of that language)."
+            ),
+        ] = "java",
     ) -> TextContent:
         """List the Guidewire Cloud Assurance rules of the current plugin ruleset: version, and per rule its id,
         title, standard, level, description, products it applies to (empty = all), whether check_code checks it,
@@ -633,13 +652,17 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     def check_code(
         code: Annotated[str, Field(description="The Java or Gosu source to check (a whole file or a snippet with its imports).")],
         language: Annotated[str, Field(description="'java' or 'gosu' (Gosu `uses` lines are read as imports).")],
-        product: Annotated[str | None, Field(description="The product the code is for, e.g. 'IntegrationGateway' or "
-                                                         "'PolicyCenter'; rules of other products are skipped.")] = None,
+        product: Annotated[str | None, Field(description="The product the code is for, e.g. 'IntegrationGateway' or 'PolicyCenter'; rules of other products are skipped.")] = None,
         path: Annotated[str | None, Field(description="The file path, if any; file-system rules skip paths under /src/test/.")] = None,
-        style: Annotated[bool, Field(description="Run the Guidewire Studio style checks on Gosu (XT-009 redundant semicolon, "
-                                                 "XT-005 line length, XT-019 private field name). Default true: keep it on "
-                                                 "for code you generate. Set false when checking existing code where only "
-                                                 "defects matter; the other checks are not affected.")] = True,
+        style: Annotated[
+            bool,
+            Field(
+                description="Run the Guidewire Studio style checks on Gosu (XT-009 redundant semicolon, "
+                "XT-005 line length, XT-019 private field name). Default true: keep it on "
+                "for code you generate. Set false when checking existing code where only "
+                "defects matter; the other checks are not affected."
+            ),
+        ] = True,
     ) -> TextContent:
         """Check Guidewire Java or Gosu code against the current Cloud Assurance ruleset and, for Gosu, the
         Guidewire Studio inspections of the current Studio ruleset.
@@ -654,8 +677,7 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
 
     @server.tool(annotations=read_only)
     def lookup_internal_api(
-        symbol: Annotated[str, Field(description="A qualified class or member, e.g. 'com.guidewire.x.Util' or "
-                                                 "'com.guidewire.x.Util.method()'.")],
+        symbol: Annotated[str, Field(description="A qualified class or member, e.g. 'com.guidewire.x.Util' or 'com.guidewire.x.Util.method()'.")],
     ) -> TextContent:
         """Look up a Guidewire internal API in the current ruleset: its replacement, level and whether it must be
         removed (`match`), else the entries of the same class or starting with the symbol (`related`, at most
@@ -673,8 +695,7 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
 
     @server.tool(annotations=read_only)
     def lookup_gosu_error(
-        text: Annotated[str, Field(description="A Gosu compiler message as Studio or the build prints it (the file and line "
-                                               "prefix may stay), or a message key of the catalog.")],
+        text: Annotated[str, Field(description="A Gosu compiler message as Studio or the build prints it (the file and line prefix may stay), or a message key of the catalog.")],
         limit: Annotated[int, Field(description=f"Maximum catalog entries to return (1-{MAX_GOSU_ERROR_LIMIT}).")] = GOSU_ERROR_LIMIT,
     ) -> TextContent:
         """Find the Gosu compiler message catalog entries of the current Guidewire Studio ruleset for a key or a printed
@@ -690,13 +711,23 @@ def build_server(index_file: Path | str | None = None, embedder_factory: Callabl
     @server.tool(annotations=read_only)
     def validate_metadata(
         content: Annotated[str, Field(description="The whole XML document, e.g. the content of an .eti, .etx, .tti, .ttx or .pcf file.")],
-        kind: Annotated[Literal["entity", "typelist", "pcf"], Field(description="'entity' for .eti/.etx/.eto (checked against "
-                                                                                "datamodel.xsd), 'typelist' for .tti/.ttx/.tix (checked "
-                                                                                "against typelists.xsd) or 'pcf' for .pcf (checked against "
-                                                                                "the pcf.xsd of the product).")],
-        product: Annotated[str | None, Field(description="For kind='pcf': the product whose PCF schema to use, e.g. 'ClaimCenter' "
-                                                         "(each application has its own pcf.xsd); default: the only product "
-                                                         "imported. Ignored for 'entity' and 'typelist'.")] = None,
+        kind: Annotated[
+            Literal["entity", "typelist", "pcf"],
+            Field(
+                description="'entity' for .eti/.etx/.eto (checked against "
+                "datamodel.xsd), 'typelist' for .tti/.ttx/.tix (checked "
+                "against typelists.xsd) or 'pcf' for .pcf (checked against "
+                "the pcf.xsd of the product)."
+            ),
+        ],
+        product: Annotated[
+            str | None,
+            Field(
+                description="For kind='pcf': the product whose PCF schema to use, e.g. 'ClaimCenter' "
+                "(each application has its own pcf.xsd); default: the only product "
+                "imported. Ignored for 'entity' and 'typelist'."
+            ),
+        ] = None,
     ) -> TextContent:
         """Validate Guidewire entity or typelist metadata XML against the metadata schema of the current Guidewire Studio
         ruleset (datamodel.xsd for kind='entity', typelists.xsd for kind='typelist'), or a PCF file against the pcf.xsd

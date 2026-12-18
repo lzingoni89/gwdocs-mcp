@@ -1,4 +1,5 @@
 """Hybrid search: FTS5 bm25 and sqlite-vec KNN fused with Reciprocal Rank Fusion."""
+
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -83,10 +84,7 @@ def _semantic(conn: sqlite3.Connection, vector: list[float], clauses: list[str],
             " JOIN documents d ON d.version_key = c.version_key WHERE " + " AND ".join(clauses) + ")"
         )
         args += params
-    sql = (
-        f"SELECT m.chunk_rowid FROM ({knn}) v JOIN {VEC_MAP} m ON m.vector_rowid = v.rowid"
-        " GROUP BY m.chunk_rowid ORDER BY min(v.distance), m.chunk_rowid LIMIT ?"
-    )
+    sql = f"SELECT m.chunk_rowid FROM ({knn}) v JOIN {VEC_MAP} m ON m.vector_rowid = v.rowid GROUP BY m.chunk_rowid ORDER BY min(v.distance), m.chunk_rowid LIMIT ?"
     return [row[0] for row in conn.execute(sql, [*args, CANDIDATES])]
 
 
@@ -114,8 +112,7 @@ def search(
         check_model(conn, embedder.model_id, embedder.dim)
         # Restrict KNN to allowed chunks only when a filter actually excludes something.
         restrict = bool(doc_id or release or product) or (
-            not include_superseded
-            and conn.execute("SELECT 1 FROM documents WHERE status != 'current' LIMIT 1").fetchone() is not None
+            not include_superseded and conn.execute("SELECT 1 FROM documents WHERE status != 'current' LIMIT 1").fetchone() is not None
         )
         semantic = _semantic(conn, embedder.embed_query(query), clauses, params, restrict)
     scores = rrf([lexical, semantic])
@@ -135,9 +132,16 @@ def search(
         exact = sum(term in text.lower() for term in identifiers)
         hits.append(
             Hit(
-                chunk_id=row["chunk_id"], version_key=row["version_key"], document_name=row["document_name"],
-                release=row["release"], section_id=row["section_id"], section_path=json.loads(row["path"]),
-                page_start=row["page_start"], page_end=row["page_end"], score=exact + scores[row["id"]], text=text,
+                chunk_id=row["chunk_id"],
+                version_key=row["version_key"],
+                document_name=row["document_name"],
+                release=row["release"],
+                section_id=row["section_id"],
+                section_path=json.loads(row["path"]),
+                page_start=row["page_start"],
+                page_end=row["page_end"],
+                score=exact + scores[row["id"]],
+                text=text,
             )
         )
     hits.sort(key=lambda hit: hit.score, reverse=True)
