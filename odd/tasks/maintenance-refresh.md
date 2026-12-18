@@ -14,9 +14,9 @@ The MCP server of the running session holds `.venv`, so every upgrade is validat
 ## Tasks
 - [x] T1 (S1) inline — `uv.lock`: pytest, ruff, numpy, pydantic and lxml at their latest; fast suite and `ruff check` under `.venv-next`. Commit: 8945643
 - [x] T2 (S2) inline — adopt `ruff format` over the whole repository in one mechanical commit; README. Commit: 4773b7f
-- [ ] T3 (S1, S2) inline — GitHub Actions workflow: `ruff check`, `ruff format --check`, fast suite. Commit:
-- [ ] T4 (S3) inline — delete `library/index-v1.sqlite` and its `-shm`/`-wal`. Commit: n/a (library is gitignored)
-- [ ] T5 (S5, S6) inline — docling 2.156.0 -> 2.159.1 in `uv.lock` after the sample-page comparison in `.venv-next`; pymupdf stays `<2`. Commit:
+- [x] T3 (S1, S2) inline — GitHub Actions workflow: `ruff check`, `ruff format --check`, fast suite. Commit: 0cd9b27
+- [x] T4 (S3) inline — delete `library/index-v1.sqlite` and its `-shm`/`-wal`. Commit: n/a (library is gitignored)
+- [x] T5 (S5, S6) inline — docling 2.156.0 -> 2.159.1 in `uv.lock` after the sample-page comparison in `.venv-next`; pymupdf stays `<2`. Commit: this commit
 - [ ] T6 (S5, S4) inline — torch and transformers at their latest in `uv.lock`, validated with the ranking regression test; then delete `.venv-next`. Commit:
 
 ## Log
@@ -28,3 +28,6 @@ The MCP server of the running session holds `.venv`, so every upgrade is validat
 - L6 (evidence, T1): `py -m uv lock --upgrade-package` for the five packages: lxml 6.1.3 -> 6.2.1, numpy 2.5.4 -> 2.5.5, pydantic 2.14.1 -> 2.14.4 (pydantic-core 2.50.1 -> 2.50.5), pytest 9.1.1 -> 9.2.0, ruff 0.17.6 -> 0.17.8; nothing else moved. Under `.venv-next` synced to the lock: `ruff check` clean, fast suite 470 passed / 14 skipped / 3 deselected.
 - L7 (evidence, T2): `ruff format` 0.17.8 reformatted 53 files (1631 insertions, 938 deletions), 11 left unchanged; `ruff check` clean, `ruff format --check` clean, fast suite 470 passed / 14 skipped. The commit is listed in `.git-blame-ignore-revs`.
 - L8 (evidence, T3): `.github/workflows/ci.yml` on `windows-latest` (the platform the project runs on; PyPI torch is CPU-only there): `uv sync --extra dev --locked`, `ruff check`, `ruff format --check`, `pytest -m "not slow"`. `actions/checkout@v7`; `astral-sh/setup-uv@v10.4.2` pinned to the full tag because the project publishes no floating `v10` tag. The YAML parses and `uv lock --check` exits 0; the workflow itself has not run: it runs for the first time when the branch is pushed, which is the user's decision. Risk: item 5 (CI), additive only.
+- L9 (evidence, T4): no reference to `index-v1` in `src`, `tests`, `spike`, README or the skill; `library/index-v1.sqlite` (330,575,872 bytes) and its `-shm`/`-wal` deleted; `library/index.sqlite` untouched.
+- L10 (research, T5): docling 2.157.0-2.159.1 release notes: the PDF-side changes are bounded pages in flight in the threaded pipeline (2.157.0), table cell grid offsets aligned with cell geometry and the outer section header kept for nested same-label clusters (2.159.1); the rest concerns other formats (LaTeX, DOCX, XLSX, MediaWiki, ASR).
+- L11 (evidence, T5): lock moved docling 2.156.0 -> 2.159.1, docling-slim alike, docling-core 2.109.0 -> 2.110.0, docling-parse 7.28.0 -> 7.29.1, docling-ibm-models 4.0.5 -> 4.0.6, doclang 0.10.1 -> 0.11.0; pymupdf 1.28.2 kept. Same 35 pages of integration-gateway-framework as hardening-deps L7, ingested under `.venv-next` into `spike/out/cmp-159` (136 s wall, 620 blocks, 14 images) and compared with the 2.156.0 output in `spike/out/cmp-new`: 620 of 620 blocks identical in every range, heading sequences equal, 0 U+FFFD. Identical output, so `PIPELINE_VERSION` stays "2". Fast suite with `GWDOCS_SAMPLE_PDF` set: 483 passed / 1 skipped / 3 deselected, 13 warnings raised inside docling (pipeline options).
