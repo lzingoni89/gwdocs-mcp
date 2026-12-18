@@ -209,6 +209,21 @@ def slice_markdown(markdown: str, offset: int, max_chars: int) -> tuple[str, int
     return markdown[offset:end], (end if end < len(markdown) else None)
 
 
+class _LockedEmbedder:
+    """A loaded embedder for `search` whose query embedding takes `lock`, so the SQL around it runs outside.
+
+    `model_id` and `dim` are read once, by the caller holding `lock`.
+    """
+
+    def __init__(self, embedder: Embedder, lock: threading.Lock):
+        self._embedder, self._lock = embedder, lock
+        self.model_id, self.dim = embedder.model_id, embedder.dim
+
+    def embed_query(self, text: str) -> list[float]:
+        with self._lock:
+            return self._embedder.embed_query(text)
+
+
 class DocsService:
     """The tools' logic over one index file: a SQLite connection per call, one shared warm embedder."""
 
@@ -278,8 +293,9 @@ class DocsService:
             raise ToolError("query must not be empty")
         products = normalize_products([product]) if product else []
         limit = max(1, min(int(limit), MAX_LIMIT))
-        with self._read() as conn, self._embed_lock:
-            embedder = self._ready_embedder()
+        with self._read() as conn:
+            with self._embed_lock:
+                embedder = _LockedEmbedder(self._ready_embedder(), self._embed_lock)
             hits = search(
                 conn, query, embedder, doc_id=doc_id or None, release=release or None, product=products[0] if products else None, include_superseded=include_superseded, limit=limit
             )

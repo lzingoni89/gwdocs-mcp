@@ -2,9 +2,11 @@
 
 import base64
 import hashlib
+import importlib
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -30,7 +32,7 @@ from test_rules_metadata import (
 from test_rules_studio_import import EXPECTED_GOSU_ERRORS, OTHER_PCF_XSD, pcf_app, studio_dir
 
 from gwdocs import mcp_server
-from gwdocs.index import open_index
+from gwdocs.index import open_index, search
 from gwdocs.registry import register_version
 from gwdocs.rules import LIMITS, STUDIO_LIMITS, current_ruleset, import_plugin, import_studio
 
@@ -223,6 +225,144 @@ async def test_embedder_comes_from_the_factory_once_and_stays_warm(index_file):
         assert made == []  # nothing loads until the first search
         for query in ("allowOverwrite", "Camel"):
             assert not (await client.call_tool("search_docs", {"query": query})).is_error
+    assert len(made) == 1
+
+
+search_module = importlib.import_module("gwdocs.index.search")
+THREAD_WAIT = 5
+
+
+def start_search(service, query: str, results: dict) -> threading.Thread:
+    def run():
+        try:
+            results[query] = service.search_docs(query)
+        except Exception as exc:
+            results[query] = exc
+
+    thread = threading.Thread(target=run, name=f"search {query}", daemon=True)
+    thread.start()
+    return thread
+
+
+def test_search_docs_embeds_a_query_while_another_search_runs_its_sql(index_file, monkeypatch):
+    # Given
+    first_in_sql, release_first, second_embedded = threading.Event(), threading.Event(), threading.Event()
+    lexical = search_module._lexical
+
+    def blocking_lexical(conn, query, clauses, params):
+        if query == "Camel routes":
+            first_in_sql.set()
+            release_first.wait(3 * THREAD_WAIT)
+        return lexical(conn, query, clauses, params)
+
+    class SignallingEmbedder(FakeEmbedder):
+        def embed_query(self, text):
+            if text == "allowOverwrite":
+                second_embedded.set()
+            return super().embed_query(text)
+
+    monkeypatch.setattr(search_module, "_lexical", blocking_lexical)
+    service = mcp_server.DocsService(index_file, SignallingEmbedder)
+    results: dict = {}
+    threads = [start_search(service, "Camel routes", results)]
+    try:
+        assert first_in_sql.wait(THREAD_WAIT)
+
+        # When
+        threads.append(start_search(service, "allowOverwrite", results))
+
+        # Then
+        assert second_embedded.wait(THREAD_WAIT), "the second search could not embed its query while the first ran its SQL"
+        threads[1].join(THREAD_WAIT)
+        assert not threads[1].is_alive() and threads[0].is_alive()
+    finally:
+        release_first.set()
+        for thread in threads:
+            thread.join(THREAD_WAIT)
+    assert not any(thread.is_alive() for thread in threads)
+    assert results["allowOverwrite"]["hits"][0]["section_id"] == section_ids()[BUILD]
+    assert results["Camel routes"]["hits"]
+
+
+def test_concurrent_searches_never_embed_two_queries_at_once(index_file):
+    # Given
+    guard, overlap = threading.Lock(), threading.Event()
+    state = {"active": 0, "peak": 0, "queries": []}
+    made = []
+
+    class ExclusiveEmbedder(FakeEmbedder):
+        def embed_query(self, text):
+            with guard:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+                state["queries"].append(text)
+                if state["active"] > 1:
+                    overlap.set()
+            overlap.wait(0.05)  # a window for another thread to enter if nothing kept it out
+            try:
+                return super().embed_query(text)
+            finally:
+                with guard:
+                    state["active"] -= 1
+
+    def factory():
+        made.append(ExclusiveEmbedder())
+        return made[-1]
+
+    service = mcp_server.DocsService(index_file, factory)
+    queries = ["allowOverwrite", "Camel routes", "Gradle plugin", "generated code"]
+    barrier, results = threading.Barrier(len(queries)), {}
+
+    def run(query):
+        barrier.wait(THREAD_WAIT)
+        for _ in range(2):
+            try:
+                results.setdefault(query, []).append(service.search_docs(query))
+            except Exception as exc:
+                results.setdefault(query, []).append(exc)
+
+    # When
+    threads = [threading.Thread(target=run, args=(query,), daemon=True) for query in queries]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(THREAD_WAIT)
+
+    # Then
+    assert not any(thread.is_alive() for thread in threads)
+    assert state["peak"] == 1 and not overlap.is_set()
+    assert len(made) == 1 and state["queries"][0] == "warm up"
+    assert sorted(state["queries"][1:]) == sorted(queries * 2)
+    assert all(isinstance(data, dict) and data["hits"] for query in queries for data in results[query])
+
+
+def test_search_docs_returns_the_hits_of_the_index_search_and_loads_the_embedder_once(index_file):
+    # Given
+    made = []
+
+    def factory():
+        made.append(FakeEmbedder())
+        return made[-1]
+
+    service = mcp_server.DocsService(index_file, factory)
+    calls = [
+        ("allowOverwrite", {}, {}),
+        ("Camel routes", {"include_superseded": True, "limit": 20}, {"include_superseded": True, "limit": 20}),
+        ("Gradle", {"product": "integration gateway"}, {"product": "IntegrationGateway"}),
+    ]
+
+    # When
+    served = [service.search_docs(query, **options) for query, options, _ in calls]
+
+    # Then
+    conn = open_index(index_file)
+    try:
+        for (query, _, filters), data in zip(calls, served, strict=True):
+            expected = search(conn, query, FakeEmbedder(), **filters)
+            assert [(hit["version_key"], hit["section_id"], hit["score"]) for hit in data["hits"]] == [(hit.version_key, hit.section_id, round(hit.score, 4)) for hit in expected]
+            assert data["hits"]
+    finally:
+        conn.close()
     assert len(made) == 1
 
 
