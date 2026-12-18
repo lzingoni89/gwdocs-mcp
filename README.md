@@ -54,6 +54,11 @@ map keep theirs. After editing the file by hand, run `gwdocs sync` to retag all 
 
 Ingestion runs on CPU: expect about 3 s per page; indexing about 2–3 chunks per second.
 
+Reading a section differs on purpose between the two interfaces: `gwdocs section <section_id>` prints the
+section with its nested subsections (`--no-subsections` leaves them out), while the MCP tool `get_section`
+returns the section alone unless `include_subsections` is true, to keep an agent's context small (it lists
+the child sections and paginates long ones).
+
 After upgrading gwdocs, run `gwdocs reindex` if search (or the MCP server) reports an older index format:
 it rebuilds the index from the library in place, reusing cached embeddings; no PDF is converted again.
 
