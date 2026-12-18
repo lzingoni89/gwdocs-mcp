@@ -12,8 +12,8 @@ The MCP server of the running session holds `.venv`, so every upgrade is validat
 - S6. "pymupdf | 1.28.2 | 2.3 | Lo frenamos en `<2` a propósito (instalación más pesada, nada que usemos); sigo sin ver motivo para subir."
 
 ## Tasks
-- [ ] T1 (S1) inline — `uv.lock`: pytest, ruff, numpy, pydantic and lxml at their latest; fast suite and `ruff check` under `.venv-next`. Commit:
-- [ ] T2 (S2) inline — adopt `ruff format` over the whole repository in one mechanical commit; README. Commit:
+- [x] T1 (S1) inline — `uv.lock`: pytest, ruff, numpy, pydantic and lxml at their latest; fast suite and `ruff check` under `.venv-next`. Commit: 8945643
+- [x] T2 (S2) inline — adopt `ruff format` over the whole repository in one mechanical commit; README. Commit: 4773b7f
 - [ ] T3 (S1, S2) inline — GitHub Actions workflow: `ruff check`, `ruff format --check`, fast suite. Commit:
 - [ ] T4 (S3) inline — delete `library/index-v1.sqlite` and its `-shm`/`-wal`. Commit: n/a (library is gitignored)
 - [ ] T5 (S5, S6) inline — docling 2.156.0 -> 2.159.1 in `uv.lock` after the sample-page comparison in `.venv-next`; pymupdf stays `<2`. Commit:
@@ -25,3 +25,6 @@ The MCP server of the running session holds `.venv`, so every upgrade is validat
 - L3 (user answers, 2026-12-18): formatter "Adoptarlo (recomendado)"; `library/index-v1.sqlite` "Borrarla"; `.venv-next` "Reutilizarla (recomendado)".
 - L4 (decision, 2026-12-18): order inside S1-S2 is patches, formatter, CI, so the workflow never lands red on format. `.venv-next` is also the validation venv of T1 and T6, so it is deleted after T6 instead of after T5.
 - L5 (evidence, 2026-12-18, read-only code audit by an explorer): 11 findings outside this feature's scope (uncaught `sqlite3.Error` in the CLI, stale `spike/eval_long_chunks.py`, no rename retry in `registry._write_atomic`, CLI/MCP rules duplication, checker coupling, unbounded `search --limit`, search serialized under `_embed_lock`, uncached `_template_regex`, `InsuranceSuite` product filter in the skill, connection leak in `open_index`, `include_subsections` default mismatch). Reported to the user; not part of these tasks.
+- L6 (evidence, T1): `py -m uv lock --upgrade-package` for the five packages: lxml 6.1.3 -> 6.2.1, numpy 2.5.4 -> 2.5.5, pydantic 2.14.1 -> 2.14.4 (pydantic-core 2.50.1 -> 2.50.5), pytest 9.1.1 -> 9.2.0, ruff 0.17.6 -> 0.17.8; nothing else moved. Under `.venv-next` synced to the lock: `ruff check` clean, fast suite 470 passed / 14 skipped / 3 deselected.
+- L7 (evidence, T2): `ruff format` 0.17.8 reformatted 53 files (1631 insertions, 938 deletions), 11 left unchanged; `ruff check` clean, `ruff format --check` clean, fast suite 470 passed / 14 skipped. The commit is listed in `.git-blame-ignore-revs`.
+- L8 (evidence, T3): `.github/workflows/ci.yml` on `windows-latest` (the platform the project runs on; PyPI torch is CPU-only there): `uv sync --extra dev --locked`, `ruff check`, `ruff format --check`, `pytest -m "not slow"`. `actions/checkout@v7`; `astral-sh/setup-uv@v10.4.2` pinned to the full tag because the project publishes no floating `v10` tag. The YAML parses and `uv lock --check` exits 0; the workflow itself has not run: it runs for the first time when the branch is pushed, which is the user's decision. Risk: item 5 (CI), additive only.

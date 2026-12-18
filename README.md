@@ -33,7 +33,8 @@ py -m uv sync --extra dev          # creates .venv with the exact versions pinne
 ```
 
 Dependencies are pinned in `uv.lock`. To move to newer versions, run `py -m uv lock --upgrade-package <name>`,
-re-run the tests and the search evaluation, and commit the lockfile. Lint with `.venv/Scripts/ruff.exe check`.
+re-run the tests and the search evaluation, and commit the lockfile. Lint with `.venv/Scripts/ruff.exe check` and format with `.venv/Scripts/ruff.exe format`;
+the CI workflow (`.github/workflows/ci.yml`) runs both checks and the fast test suite (`pytest -m "not slow"`) on every push to `main` and on pull requests.
 
 ## Usage
 
