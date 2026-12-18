@@ -11,11 +11,11 @@ zip keeps its import time, so it keeps its place (the same rule as document vers
 import hashlib
 import json
 import shutil
-import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from gwdocs.fsretry import RENAME_RETRY_DELAYS, retry_on_permission_error
 from gwdocs.ingest.version import import_time
 from gwdocs.rules.plugin import INSURANCESUITE, RulesError, parse_plugin
 from gwdocs.rules.studio import _VERSION, PCF_SCHEMA_FILE, PRODUCT_NAME, parse_pcf_schema, parse_studio
@@ -31,8 +31,6 @@ PCF_DIR = "pcf"
 PCF_SCHEMA_JSON = "schema.json"
 PCF_SCHEMA_VERSION = 1
 INSURANCESUITE_LANGUAGES = ("xml", "json", "yaml")
-# Seconds to wait before each retry of a swap rename that Windows denied (antivirus and indexer locks).
-RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
 
 
 def rules_dir(library) -> Path:
@@ -149,14 +147,7 @@ def current_ruleset(library, language: str) -> dict | None:
 
 
 def _rename(src: Path, dest: Path) -> None:
-    for delay in (*RENAME_RETRY_DELAYS, None):
-        try:
-            src.rename(dest)
-            return
-        except PermissionError:
-            if delay is None:
-                raise
-            time.sleep(delay)
+    retry_on_permission_error(lambda: src.rename(dest), RENAME_RETRY_DELAYS)
 
 
 def _write_dir(target: Path, files: dict[str, bytes]) -> None:
