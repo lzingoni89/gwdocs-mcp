@@ -37,3 +37,19 @@ def test_eval_queries_keep_their_rank():
             if rank is None or rank > allowed:
                 failures.append(f"{case['query'][:60]!r}: rank {rank or 'miss'} > {allowed}")
     assert cases and not failures, "\n".join(failures)
+
+
+def test_every_chunk_is_searchable_both_ways():
+    index = index_path()
+    if not index.is_file():
+        pytest.skip(f"needs {index}")
+    with closing(connect(index)) as conn:
+        check_format(conn)
+        chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        vectors = conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]
+        mapped = conn.execute("SELECT count(*) FROM chunk_vector_map").fetchone()[0]
+        unmapped = conn.execute("SELECT count(*) FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM chunk_vector_map m WHERE m.chunk_rowid = c.id)").fetchone()[0]
+        assert chunks > 0
+        assert conn.execute("SELECT count(*) FROM chunks_fts").fetchone()[0] == chunks
+        assert vectors == mapped
+        assert unmapped == 0
