@@ -606,6 +606,22 @@ def _library_documents(library: Path) -> dict[str, dict]:
     return {doc_id: manifest for doc_id, (_, manifest) in sorted(latest.items())}
 
 
+def _strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for key, item in value.items() for text in (*_strings(key), *_strings(item))]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+def _carries_credentials(session, proposal: dict) -> bool:
+    """Whether scrubbing the proposal (its JSON or any of its texts) changes it, so it holds a credential."""
+    text = json.dumps(proposal, ensure_ascii=False)
+    return session.scrub(text) != text or any(session.scrub(item) != item for item in _strings(proposal))
+
+
 def cmd_site_link(args) -> int:
     library = _library(args)
     documents = _library_documents(library)
@@ -615,7 +631,11 @@ def cmd_site_link(args) -> int:
         with open_site_session(args.browser) as session:
             site_docs = parse_catalogue(session.json(CATALOGUE_PATH))
             for doc_id in pending:
-                links[doc_id] = propose(documents[doc_id], site_docs, session.pdf_info)
+                proposal = propose(documents[doc_id], site_docs, session.pdf_info)
+                if _carries_credentials(session, proposal):
+                    print(session.scrub(f"{doc_id}: the site URL of its candidate carries the credentials; stored as unmatched"), file=sys.stderr, flush=True)
+                    proposal = {"status": "unmatched", "pdf": proposal.get("pdf", "")}
+                links[doc_id] = proposal
         write_links(library, links)
     if args.json:
         _print_json({doc_id: links[doc_id] for doc_id in documents})
@@ -664,6 +684,7 @@ def cmd_site_confirm(args) -> int:
         documents = _library_documents(library)
         names = [doc_id for doc_id in links if doc_id in documents]
     accepted = [doc_id for doc_id in dict.fromkeys(names) if links[doc_id].get("status") == PROPOSED]
+    confirmed_links({doc_id: {**links[doc_id], "status": CONFIRMED} for doc_id in accepted})  # a proposal that would not pass is refused
     for doc_id in accepted:
         links[doc_id] = {**links[doc_id], "status": CONFIRMED}
     if accepted:
@@ -672,17 +693,30 @@ def cmd_site_confirm(args) -> int:
     return 0
 
 
-def _site_targets(session, doc_id: str, entry: dict, site_ids: dict[str, str]) -> list[tuple[str, str | None]]:
-    """The linked URL and, when the site has one, the URL of the document's newer release with its label."""
+def _site_note(session, text: str) -> None:
+    print(session.scrub(text), flush=True)
+
+
+def _site_error(session, doc_id: str, exc: SiteError) -> None:
+    print(session.scrub(f"error: {doc_id}: {exc}"), file=sys.stderr, flush=True)
+
+
+def _site_targets(session, doc_id: str, entry: dict, site_ids: dict[str, str]) -> tuple[list[tuple[str, str | None]], int]:
+    """The linked URL and, when the site has one, the URL of the document's newer release with its label, and the
+    failures: a failing version-selector request is reported and counted, and the linked URL is still a target."""
     targets: list[tuple[str, str | None]] = [(entry["url"], None)]
     site_id = site_ids.get(entry["url"])
     if site_id is None:
-        print(f"{doc_id}  {entry['url']}  not in the site catalogue: newer releases not checked", flush=True)
-        return targets
-    newer = newest_version(session.json(selectors_path(site_id)), entry["url"])
+        _site_note(session, f"{doc_id}  {entry['url']}  not in the site catalogue: newer releases not checked")
+        return targets, 0
+    try:
+        newer = newest_version(session.json(selectors_path(site_id)), entry["url"])
+    except SiteError as exc:
+        _site_error(session, doc_id, exc)
+        return targets, 1
     if newer is not None:
         targets.append((newer[1], newer[0]))
-    return targets
+    return targets, 0
 
 
 def _download_target(folder: Path, name: str) -> Path:
@@ -702,28 +736,28 @@ def _site_fetch(session, doc_id: str, entry: dict, site_ids: dict[str, str], fol
     does not discard it; a failing target is reported and the next one still checked. Returns the failures.
     """
     etags = entry.get("etags") or {}
-    failures = 0
-    for url, label in _site_targets(session, doc_id, entry, site_ids):
+    targets, failures = _site_targets(session, doc_id, entry, site_ids)
+    for url, label in targets:
         try:
             info = session.pdf_info(url, entry["pdf"])
             if info is None:
                 if label is None:
                     raise SiteError(f"{url}: the site serves no {entry['pdf']}")
-                print(f"{doc_id}  {url}  release {label} has no {entry['pdf']}", flush=True)
+                _site_note(session, f"{doc_id}  {url}  release {label} has no {entry['pdf']}")
                 continue
             if info.etag and etags.get(url) == info.etag:  # without a validator the PDF is downloaded and its SHA-256 decides
-                print(f"{doc_id}  {url}  unchanged", flush=True)
+                _site_note(session, f"{doc_id}  {url}  unchanged")
                 continue
             status = f"new release {label}" if label is not None and url not in etags else "changed"
             if folder is None:
-                print(f"{doc_id}  {url}  {status}  (dry run)", flush=True)
+                _site_note(session, f"{doc_id}  {url}  {status}  (dry run)")
                 continue
             target = _download_target(folder, entry["pdf"])
             size = session.download(info, target)
-            print(f"{doc_id}  {url}  {status}  downloaded {size} bytes", flush=True)
+            _site_note(session, f"{doc_id}  {url}  {status}  downloaded {size} bytes")
             downloads.append((doc_id, url, info.etag, target))
         except SiteError as exc:
-            print(f"error: {doc_id}: {exc}", file=sys.stderr, flush=True)
+            _site_error(session, doc_id, exc)
             failures += 1
     return failures
 
@@ -745,13 +779,12 @@ def _store_etags(library: Path, used: dict[str, dict], imported: list[tuple[str,
 
 def cmd_site_update(args) -> int:
     library = _library(args)
-    linked = confirmed_links(read_links(library))
-    if linked:
-        documents = _library_documents(library)
-        for doc_id, entry in linked.items():
-            if doc_id not in documents:
-                print(f"{doc_id}  {entry['url']}  not in the library: skipped", flush=True)
-        linked = {doc_id: entry for doc_id, entry in linked.items() if doc_id in documents}
+    links = read_links(library)
+    documents = _library_documents(library) if links else {}
+    for doc_id, entry in sorted(links.items()):  # skipped before the checks, so a stale malformed link stops nothing
+        if entry.get("status") == CONFIRMED and doc_id not in documents:
+            print(f"{doc_id}  {entry.get('url')}  not in the library: skipped", flush=True)
+    linked = confirmed_links({doc_id: entry for doc_id, entry in links.items() if doc_id in documents})
     if not linked:
         raise CommandError("no confirmed links: run `gwdocs site link` and `gwdocs site confirm` first")
     product_map = read_product_map(library)  # a malformed map fails before logging in
@@ -765,7 +798,7 @@ def cmd_site_update(args) -> int:
                 try:
                     failures += _site_fetch(session, doc_id, entry, site_ids, folder, downloads)
                 except SiteError as exc:  # one document the site does not serve must not stop the others
-                    print(f"error: {doc_id}: {exc}", file=sys.stderr, flush=True)
+                    _site_error(session, doc_id, exc)
                     failures += 1
         if downloads:
             failed = set(_ingest_pdfs(library, [pdf for _, _, _, pdf in downloads], product_map))
@@ -946,7 +979,8 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_site_link,
         f"Propose the site document of every library document whose link is not confirmed (same title words, a PDF named "
         f"like the library's, then the release and the publication date) and store the proposals in {LINKS_FILE} in the "
-        "library; then list every link. Opens no session when every link is confirmed.",
+        "library; then list every link. A proposal whose site URL carries the credentials is stored as unmatched. Opens "
+        "no session when every link is confirmed.",
     )
     q.add_argument("--browser", choices=BROWSERS, default=BROWSERS[0], help=browser_help)
     q.add_argument("--json", action="store_true", help="print the links as JSON")
@@ -955,7 +989,8 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_site_confirm,
         "Confirm the proposed links (those of every document in the library, or of the named documents), so `site "
         "update` updates them; with --url, set the link of one library document to that site document (a relative "
-        "site path once the site address is removed). Does not use the network.",
+        "site path once the site address, followed by /, ? or #, is removed). A proposal whose url or pdf breaks the "
+        "rules of a confirmed link is refused and nothing is confirmed. Does not use the network.",
     )
     q.add_argument("doc_ids", nargs="*", metavar="DOC_ID", help="library documents (default: every proposed link of a document in the library)")
     q.add_argument("--url", metavar="URL", help="the site document of the one DOC_ID, e.g. https://docs.guidewire.com/cloud/is/202607/configpc")
@@ -964,8 +999,9 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_site_update,
         "For each confirmed link of a document in the library, download the PDF when the site published it again (its "
         "ETag changed) and the PDF of the document's newest release, and ingest them like `gwdocs ingest` (new releases "
-        "can take hours to convert). The links file is checked before logging in; redirects are not followed. Exits 1 "
-        "when a PDF failed; the PDFs already downloaded and the other documents still update.",
+        "can take hours to convert). Links of documents no longer in the library are skipped and the others checked "
+        "before logging in; redirects are not followed. Exits 1 when a PDF or a version selector failed; the PDFs already "
+        "downloaded and the other documents still update, and the linked PDF is still checked when its version selector fails.",
     )
     q.add_argument("--dry-run", action="store_true", help="only report what changed; download and ingest nothing")
     q.add_argument("--browser", choices=BROWSERS, default=BROWSERS[0], help=browser_help)

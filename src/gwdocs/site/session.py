@@ -11,15 +11,17 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import quote, quote_plus, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from gwdocs.site.catalogue import SITE, PdfInfo, pdf_url
 
 USER_ENV = "GWDOCS_SITE_USER"
 PASSWORD_ENV = "GWDOCS_SITE_PASSWORD"
 LOGIN_PATH = "/customers-login?redirectTo=/"
+LOGIN_HOST = "community.guidewire.com"
 BROWSERS = ("msedge", "chrome")
 PDF_MAGIC = b"%PDF-"
+REDIRECTS = frozenset({301, 302, 303, 307, 308})
 INSTALL_HINT = "Playwright is not installed: install the `site` extra (`uv sync --extra dev --extra site`)"
 _SITE_URL = re.compile(r"^https://docs\.guidewire\.com/")
 
@@ -36,12 +38,22 @@ def credentials(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
     return user, password
 
 
+def _secret_pattern(secret: str) -> str:
+    """Each character of `secret` as itself or as its `%XX` escape (also escaped again, `%252B`), a space also as `+`."""
+    parts = []
+    for char in secret:
+        forms = [re.escape(char), "".join(f"%(?:25)*{byte:02X}" for byte in char.encode("utf-8"))]
+        if char == " ":
+            forms.append(r"\+")
+        parts.append(f"(?:{'|'.join(forms)})")
+    return "".join(parts)
+
+
 def scrub(text: str, secrets: tuple[str, ...]) -> str:
-    """`text` without the credentials, in any letter case and as written in a URL, for messages built from what a
-    page, a browser or an address said."""
-    forms = {form for secret in secrets if secret for form in (secret, quote(secret, safe=""), quote(secret), quote_plus(secret))}
-    for form in sorted(forms, key=len, reverse=True):
-        text = re.sub(re.escape(form), "<redacted>", text, flags=re.IGNORECASE)
+    """`text` without the credentials, in any letter case and written as in a URL, wholly or partly escaped, for
+    messages built from what a page, a browser or an address said."""
+    for secret in sorted({secret for secret in secrets if secret}, key=len, reverse=True):
+        text = re.sub(_secret_pattern(secret), "<redacted>", text, flags=re.IGNORECASE)
     return text
 
 
@@ -52,7 +64,7 @@ def _bare(url: str, secrets: tuple[str, ...] = ()) -> str:
 
 
 def _status_error(where: str, status: int) -> SiteError:
-    if 300 <= status < 400:
+    if status in REDIRECTS:
         return SiteError(f"{where}: HTTP {status} (redirect not followed)")
     return SiteError(f"{where}: HTTP {status}")
 
@@ -68,6 +80,10 @@ class SiteSession:
         self._request = request
         self._errors = errors
         self._secrets = secrets
+
+    def scrub(self, text: str) -> str:
+        """`text` without this session's credentials: every line printed from a URL, a path or what the site said."""
+        return scrub(text, self._secrets)
 
     def _where(self, url: str) -> str:
         return _bare(url, self._secrets)
@@ -105,7 +121,7 @@ class SiteSession:
         response = self._get(url, headers={"Range": "bytes=0-1023"})
         if response.status == 404:
             return None
-        location = response.headers.get("location", "") if 300 <= response.status < 400 else ""
+        location = response.headers.get("location", "") if response.status in REDIRECTS else ""
         if location and urljoin(url, location).rstrip("/") == f"{SITE}/{quote(doc_url.strip('/'))}":
             return None
         if response.status not in (200, 206):
@@ -144,6 +160,9 @@ def _login(page, user: str, password: str, timeout_ms: float, timeout_error) -> 
         page.wait_for_selector("input[type=password]", state="visible", timeout=timeout_ms)
     except timeout_error:
         raise SiteError(f"the login page showed no password field (at {_bare(page.url, secrets)})") from None
+    where = urlsplit(page.url)
+    if where.scheme != "https" or where.netloc.casefold() != LOGIN_HOST:
+        raise SiteError(f"the login page is not on https://{LOGIN_HOST} (at {scrub(where.netloc, secrets)}): the credentials were not typed")
     page.locator("input[type=email]:visible, input[type=text]:visible, input:not([type]):visible").first.fill(user)
     field = page.locator("input[type=password]:visible").first
     field.fill(password)

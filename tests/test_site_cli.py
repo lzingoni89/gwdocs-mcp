@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import test_cli
 from test_cli import DOC, fake_pdf, listed, run
-from test_site import UNSAFE_PDFS, UNSAFE_URLS, FakeRequest, FakeResponse
+from test_site import ALIAS, PASSWORD, UNSAFE_PDFS, UNSAFE_URLS, FakeRequest, FakeResponse
 
 from gwdocs import cli
 from gwdocs.registry import read_manifest
@@ -32,6 +32,7 @@ class FakeSite:
         self.selectors: dict[str, dict] = {}
         self.pdfs: dict[tuple[str, str], tuple[str, str, bytes]] = {}
         self.failing: set[str] = set()
+        self.failing_json: set[str] = set()
         self.sessions: list[str] = []
         self.downloads: list[str] = []
 
@@ -40,7 +41,12 @@ class FakeSite:
         if pdf:
             self.pdfs[(url, pdf)] = (etag, last_modified, body)
 
+    def scrub(self, text):
+        return text
+
     def json(self, path):
+        if path in self.failing_json:
+            raise SiteError("docs.guidewire.com/api/v2/selectors: HTTP 503")
         if path == CATALOGUE_PATH:
             return self.catalogue
         return self.selectors.get(path, {})
@@ -421,7 +427,7 @@ def test_site_update_refuses_an_unsafe_or_mistyped_link_before_logging_in(librar
     assert links_file(library).read_bytes() == before
 
 
-@pytest.mark.parametrize("url", ["https://evil.example/cloud/a", "cloud/../../a", "cloud\\a"])
+@pytest.mark.parametrize("url", ["https://evil.example/cloud/a", "cloud/../../a", "cloud\\a", "https://docs.guidewire.com.example.invalid/cloud/book"])
 def test_site_confirm_url_refuses_what_is_not_a_relative_site_path(library, converter, tmp_path, capsys, url):
     imported(library, tmp_path, capsys)
     proposals(library)
@@ -610,6 +616,151 @@ def test_site_update_refuses_a_link_url_ending_in_a_slash_instead_of_missing_the
     assert (code, out, err) == (1, "", expected)
     assert site.sessions == [] and site.downloads == [] and len(converter) == 1
     assert links_file(library).read_bytes() == before
+
+
+# --- T8: what the verifier of L33 found ----------------------------------------------------------------
+
+USER_URL = "cloud/Sample%2BAlias@example.invalid"
+USER_NEWER = "cloud/Sample+Alias@example.invalid/202607"
+
+
+@pytest.fixture
+def secret_answers(monkeypatch) -> dict[str, FakeResponse]:
+    """What the site answers by URL, through the real `SiteSession` holding the credentials."""
+    served: dict[str, FakeResponse] = {}
+
+    @contextmanager
+    def open_site_session(browser):
+        yield SiteSession(FakeRequest(served), errors=(ConnectionError,), secrets=(ALIAS, PASSWORD))
+
+    monkeypatch.setattr(cli, "open_site_session", open_site_session)
+    served[SITE + CATALOGUE_PATH] = FakeResponse(SITE + CATALOGUE_PATH, payload=[])
+    return served
+
+
+def no_alias(*texts: str) -> bool:
+    return not any("alias" in text.casefold() for text in texts)
+
+
+def test_site_update_hides_the_credentials_in_a_link_the_site_serves_no_pdf_for(library, converter, tmp_path, capsys, secret_answers):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(url=USER_URL)})
+    serve_pdf(secret_answers, USER_URL, b"", status=404)
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert code == 1 and no_alias(out, err)
+    assert out == f"{DOC}  cloud/<redacted>  not in the site catalogue: newer releases not checked\n"
+    assert problems(err) == [f"error: {DOC}: cloud/<redacted>: the site serves no BillingGuide.pdf", "1 failed"]
+
+
+def test_site_update_hides_the_credentials_in_a_failed_request_for_a_link(library, converter, tmp_path, capsys, secret_answers):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(url=USER_URL)})
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert code == 1 and no_alias(out, err)
+    assert problems(err)[0].startswith(f"error: {DOC}: docs.guidewire.com/cloud/<redacted>/pdf/BillingGuide.pdf: net::ERR_FAILED")
+
+
+def user_newer_site(answers: dict, label: str) -> None:
+    catalogue = [{"id": "billing-0326", "title": "Billing", "url": f"/{LINKED}/", "platformProductVersions": [{"version": {"name": "2026.03"}}]}]
+    answers[SITE + CATALOGUE_PATH] = FakeResponse(SITE + CATALOGUE_PATH, payload=catalogue)
+    selectors = {"matchingVersionSelector": {"allVersions": [{"label": "2026.03", "url": LINKED}, {"label": label, "url": USER_NEWER}]}}
+    answers[SITE + selectors_path("billing-0326")] = FakeResponse(SITE + selectors_path("billing-0326"), payload=selectors)
+    serve_pdf(answers, LINKED, b"%PDF-fake billing-guide 2026.03 v2", status=206, headers={"etag": '"v2"'})
+
+
+def test_site_update_hides_the_credentials_in_a_newer_release_without_its_pdf(library, converter, tmp_path, capsys, secret_answers):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v2"'})})
+    user_newer_site(secret_answers, "2026.07 for sample+alias@example.invalid")
+    serve_pdf(secret_answers, USER_NEWER, b"", status=404)
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert (code, err) == (0, "")
+    assert out == f"{DOC}  {LINKED}  unchanged\n{DOC}  cloud/<redacted>/202607  release 2026.07 for <redacted> has no BillingGuide.pdf\n"
+
+
+def test_site_update_hides_the_credentials_in_the_status_line_of_a_newer_release(library, converter, tmp_path, capsys, secret_answers):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'})})
+    user_newer_site(secret_answers, "2026.07")
+    serve_pdf(secret_answers, USER_NEWER, b"%PDF-fake billing-guide 2026.07", status=206, headers={"etag": '"n1"'})
+
+    code, out, err = run(capsys, "site", "update", "--dry-run")
+
+    assert (code, err) == (0, "")
+    assert out == f"{DOC}  {LINKED}  changed  (dry run)\n{DOC}  cloud/<redacted>/202607  new release 2026.07  (dry run)\n"
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_site_link_stores_no_proposal_carrying_the_credentials(library, converter, tmp_path, capsys, secret_answers, ambiguous):
+    imported(library, tmp_path, capsys)
+    catalogue = [{"id": "b", "title": "Billing", "url": "/cloud/Sample+Alias@example.invalid/202603/", "platformProductVersions": [{"version": {"name": "2026.03"}}]}]
+    serve_pdf(secret_answers, "cloud/Sample+Alias@example.invalid/202603", b"%PDF-1.7", status=206, headers={"etag": '"b1"'})
+    if ambiguous:
+        catalogue.append({"id": "c", "title": "Billing", "url": f"/{LINKED}/", "platformProductVersions": [{"version": {"name": "2026.03"}}]})
+        serve_pdf(secret_answers, LINKED, b"%PDF-1.7", status=206, headers={"etag": '"b2"'})
+    secret_answers[SITE + CATALOGUE_PATH] = FakeResponse(SITE + CATALOGUE_PATH, payload=catalogue)
+    note = f"{DOC}: the site URL of its candidate carries the credentials; stored as unmatched\n"
+
+    code, out, err = run(capsys, "site", "link")
+    assert (code, err) == (0, note)
+    assert [line.split() for line in out.splitlines()[:2]] == [["DOC_ID", "STATUS", "SITE_URL", "VERSIONS"], [DOC, "unmatched", "-", "-"]]
+    assert stored(library) == {DOC: {"status": "unmatched", "pdf": "BillingGuide.pdf"}}
+
+    code, out, err = run(capsys, "site", "link", "--json")
+    assert (code, err) == (0, note) and json.loads(out) == {DOC: {"status": "unmatched", "pdf": "BillingGuide.pdf"}}
+    assert no_alias(links_file(library).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("argv", [[], [DOC]])
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"pdf": "../bad.pdf"}, "has an invalid `pdf` '../bad.pdf': expected a single file name ending in .pdf"),
+        ({"pdf": "NUL .pdf"}, "has an invalid `pdf` 'NUL .pdf': expected a single file name ending in .pdf"),
+        ({"url": "https://evil.example/cloud/a"}, "has an invalid `url` 'https://evil.example/cloud/a': expected a relative site path such as cloud/is/202607/configpc"),
+        ({"url": f"{LINKED}/"}, f"has an invalid `url` '{LINKED}/': expected a relative site path such as cloud/is/202607/configpc"),
+    ],
+)
+def test_site_confirm_refuses_a_proposal_that_breaks_the_confirmed_link_rules(library, converter, tmp_path, capsys, argv, change, message):
+    imported(library, tmp_path, capsys)
+    imported(library, tmp_path, capsys, doc_id="other-doc", name="Other Guide", source="Other.pdf")
+    documents = proposals(library)
+    write_stored(library, {**documents, DOC: {**documents[DOC], **change}})
+    before = links_file(library).read_bytes()
+    code, out, err = run(capsys, "site", "confirm", *argv)
+    assert (code, out, err) == (1, "", f"error: site-links.json: the confirmed link of {DOC} {message}\n")
+    assert links_file(library).read_bytes() == before
+
+
+def test_site_update_skips_a_malformed_link_of_a_document_no_longer_in_the_library(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'}), "gone-doc": confirmed(url="cloud/gone", pdf="../bad.pdf")})
+    billing_site(site)
+    code, out, err = run(capsys, "site", "update", "--dry-run")
+    assert (code, err) == (0, "")
+    assert out == f"gone-doc  cloud/gone  not in the library: skipped\n{DOC}  {LINKED}  changed  (dry run)\n{DOC}  {NEWER}  new release 2026.07  (dry run)\n"
+
+
+def test_a_failing_version_selector_still_updates_the_linked_pdf(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'})})
+    billing_site(site)
+    site.failing_json.add(selectors_path("billing-0326"))
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert code == 1
+    assert problems(err) == [f"error: {DOC}: docs.guidewire.com/api/v2/selectors: HTTP 503", "1 failed"]
+    assert out.splitlines()[0] == f"{DOC}  {LINKED}  changed  downloaded {len(b'%PDF-fake billing-guide 2026.03 v2')} bytes"
+    assert out.splitlines()[1].startswith(f"{DOC}/2026.03_2026-01-01  ")
+    assert site.downloads == [pdf_url(LINKED, "BillingGuide.pdf")] and [p.name for p in converter[1:]] == ["BillingGuide.pdf"]
+    assert stored(library) == {DOC: confirmed(etags={LINKED: '"v2"'})}
 
 
 def test_site_update_stores_no_etag_when_the_download_is_not_the_pdf_it_probed(library, converter, tmp_path, capsys, answers, monkeypatch):

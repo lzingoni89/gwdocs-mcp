@@ -45,10 +45,13 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def is_pdf_name(name) -> bool:
-    """A single file name ending in `.pdf`: no folder, drive, `..`, control character or Windows device name."""
+    """A single file name ending in `.pdf`: no folder, drive, `..`, control character or Windows device name
+    (`NUL .pdf`, `COM¹.pdf` and `CONIN$.pdf` too, as `PureWindowsPath.is_reserved` reports them)."""
     if not isinstance(name, str) or _CONTROL.search(name) or any(char in name for char in '/\\:*?"<>|'):
         return False
     if name != name.strip() or name.endswith(".") or PurePosixPath(name).name != name or PureWindowsPath(name).name != name:
+        return False
+    if PureWindowsPath(name).is_reserved():
         return False
     stem = name[: -len(".pdf")]
     return name.casefold().endswith(".pdf") and stem.strip(".") != "" and stem.split(".")[0].casefold() not in _RESERVED

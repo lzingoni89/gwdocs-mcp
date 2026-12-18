@@ -19,8 +19,8 @@ from gwdocs.site.catalogue import (
     site_path,
     title_key,
 )
-from gwdocs.site.links import LINKS_FILE, confirmed_links, read_links, write_links
-from gwdocs.site.session import PASSWORD_ENV, USER_ENV, SiteError, SiteSession, _login, credentials, scrub
+from gwdocs.site.links import LINKS_FILE, confirmed_links, is_pdf_name, read_links, write_links
+from gwdocs.site.session import LOGIN_HOST, PASSWORD_ENV, USER_ENV, SiteError, SiteSession, _login, credentials, scrub
 
 PUBLISHED = "Fri, 31 Jul 2026 10:00:00 GMT"
 OLDER = "Mon, 02 Mar 2026 10:00:00 GMT"
@@ -366,6 +366,11 @@ UNSAFE_PDFS = [
     ".pdf",
     " ",
     "A.pdf\x00.pdf",
+    "NUL .pdf",
+    "COM¹.pdf",
+    "LPT².pdf",
+    "CONIN$.pdf",
+    "conout$.pdf",
     ["A.pdf"],
     3,
 ]
@@ -542,6 +547,96 @@ def test_pdf_info_is_an_error_when_the_redirect_goes_elsewhere(location):
 def test_a_confirmed_link_url_ending_in_a_slash_is_an_error():
     with pytest.raises(ValueError, match="invalid `url` 'cloud/a/'"):
         confirmed_links({"a-doc": {"status": "confirmed", "url": "cloud/a/", "pdf": "A.pdf"}})
+
+
+# --- T8: what the verifier of L33 found ----------------------------------------------------------------
+
+ALIAS = "Sample+Alias@example.invalid"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "Sample%2BAlias@example.invalid",
+        "Sample%2bAlias@example.invalid",
+        "sample%2BALIAS%40example.invalid",
+        "Sample%2BAlias%40example%2Einvalid",
+        "%53ample+Alias@example.invalid",
+        ALIAS,
+        "SAMPLE+ALIAS@EXAMPLE.INVALID",
+    ],
+)
+def test_scrub_hides_a_credential_written_partly_or_fully_url_encoded(written):
+    assert scrub(f"at /people/{written}/info", (ALIAS, "secret")) == "at /people/<redacted>/info"
+
+
+@pytest.mark.parametrize("written", ["open sesame", "open+sesame", "open%20sesame", "OPEN%20Sesame"])
+def test_scrub_hides_a_space_written_as_a_plus_or_its_escape(written):
+    assert scrub(f"[{written}]", ("open sesame",)) == "[<redacted>]"
+
+
+def test_scrub_keeps_other_text():
+    assert scrub("Sample-Alias@example.invalid Sample%2CAlias", (ALIAS,)) == "Sample-Alias@example.invalid Sample%2CAlias"
+
+
+def test_the_session_scrubs_text_with_its_secrets():
+    session = SiteSession(FakeRequest({}), secrets=(ALIAS, PASSWORD))
+    assert session.scrub(f"cloud/Sample%2BAlias%40example.invalid {PASSWORD}") == "cloud/<redacted> <redacted>"
+    assert SiteSession(FakeRequest({})).scrub("cloud/a") == "cloud/a"
+
+
+@pytest.mark.parametrize("name", ["NUL .pdf", "COM¹.pdf", "LPT².pdf", "CONIN$.pdf", "conout$.pdf", "nul.pdf", "com1.pdf"])
+def test_is_pdf_name_refuses_the_windows_device_names(name):
+    assert not is_pdf_name(name)
+
+
+@pytest.mark.parametrize("name", ["A.pdf", "Config PC..v2.PDF", "Console.pdf", "COM.pdf", "LPT10.pdf", "NULL.pdf"])
+def test_is_pdf_name_keeps_names_that_only_start_like_a_device(name):
+    assert is_pdf_name(name)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://docs.guidewire.com.example.invalid/cloud/book", "https://docs.guidewire.comevil/cloud/book", "https://docs.guidewire.com@evil.example/cloud/book"],
+)
+def test_site_path_keeps_an_address_that_only_starts_like_the_site(url):
+    assert site_path(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [("https://docs.guidewire.com", ""), ("https://docs.guidewire.com/", ""), ("https://docs.guidewire.com?x=1", ""), ("https://docs.guidewire.com#top", "")],
+)
+def test_site_path_of_the_site_itself_is_empty(url, expected):
+    assert site_path(url) == expected
+
+
+def test_pdf_info_takes_a_304_for_an_http_error_and_not_for_a_redirect():
+    answer = FakeResponse(PDF_URL, status=304, body=b"", headers={"location": "/cloud/a"})
+    with pytest.raises(SiteError, match=r"^docs\.guidewire\.com/cloud/a/pdf/A\.pdf: HTTP 304$"):
+        SiteSession(FakeRequest({PDF_URL: answer})).pdf_info("cloud/a", "A.pdf")
+
+
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("https://evil.example/s/login/", "evil.example"),
+        ("http://community.guidewire.com/s/login/", "community.guidewire.com"),
+        ("https://community.guidewire.com.evil.example/s/login/", "community.guidewire.com.evil.example"),
+        ("https://jdoe@example.com@evil.example/s/login/", "<redacted>@evil.example"),
+    ],
+)
+def test_the_login_types_nothing_into_a_page_that_is_not_the_community_over_https(url, host):
+    page = FakePage(url)
+    message = login_error(page)
+    assert message == f"the login page is not on https://{LOGIN_HOST} (at {host}): the credentials were not typed"
+    assert page.filled == []
+
+
+def test_the_login_types_the_credentials_into_the_community_page():
+    page = FakePage("https://Community.Guidewire.com/s/login/?ec=302")
+    assert login_error(page).startswith("the login did not complete")
+    assert page.filled == [USER, PASSWORD] and LOGIN_HOST == "community.guidewire.com"
 
 
 def test_download_refuses_a_pdf_whose_validator_is_not_the_probed_one(tmp_path):

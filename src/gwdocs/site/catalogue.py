@@ -78,9 +78,11 @@ def normalize_release(release) -> str:
 
 
 def site_path(url: str) -> str:
-    """A document URL as the catalogue stores it, from that form or from a full address of the site."""
+    """A document URL as the catalogue stores it, from that form or from a full address of the site. The site
+    address is removed only when it is the whole text or is followed by `/`, `?` or `#`, so another host that
+    starts like it is kept and then refused as a site path."""
     text = url.strip()
-    if text.startswith(SITE):
+    if text.startswith(SITE) and text[len(SITE) : len(SITE) + 1] in ("", "/", "?", "#"):
         text = text[len(SITE) :]
     return text.split("?")[0].split("#")[0].strip("/")
 
