@@ -17,7 +17,7 @@ The MCP server of the running session holds `.venv`, so every upgrade is validat
 - [x] T3 (S1, S2) inline — GitHub Actions workflow: `ruff check`, `ruff format --check`, fast suite. Commit: 0cd9b27
 - [x] T4 (S3) inline — delete `library/index-v1.sqlite` and its `-shm`/`-wal`. Commit: n/a (library is gitignored)
 - [x] T5 (S5, S6) inline — docling 2.156.0 -> 2.159.1 in `uv.lock` after the sample-page comparison in `.venv-next`; pymupdf stays `<2`. Commit: ef3395b
-- [x] T6 (S5, S4) inline — torch and transformers at their latest in `uv.lock`, validated with the ranking regression test; then delete `.venv-next`. Commit: this commit
+- [x] T6 (S5, S4) inline — torch and transformers at their latest in `uv.lock`, validated with the ranking regression test; then delete `.venv-next`. Commit: 26dfe37
 
 ## Log
 - L1 (user, 2026-12-18): "Hola! de este proyecto, que podemos actualizar, corregir o mejorar?"
