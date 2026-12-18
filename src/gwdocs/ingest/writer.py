@@ -1,4 +1,5 @@
 """Render blocks to markdown and write a document version directory atomically."""
+
 import json
 import shutil
 import time
@@ -34,9 +35,7 @@ def render_markdown(blocks: list[Block]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def write_version(
-    version_dir: Path, blocks: list[Block], images: list[RenderedImage], manifest: dict, source_pdf: Path | None = None
-) -> Path:
+def write_version(version_dir: Path, blocks: list[Block], images: list[RenderedImage], manifest: dict, source_pdf: Path | None = None) -> Path:
     """Build the version in a temporary sibling and swap it in, replacing any previous copy.
 
     `source_pdf` is kept as `source.pdf` so the version can be re-ingested when the pipeline improves.

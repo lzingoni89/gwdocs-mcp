@@ -1,4 +1,5 @@
 """Pure index helpers: chunking, FTS query building, identifier expansion, fusion, image paths."""
+
 import re
 from pathlib import Path
 from types import SimpleNamespace

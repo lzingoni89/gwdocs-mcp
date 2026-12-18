@@ -1,4 +1,5 @@
 """Document metadata from the cover pages, the PDF info dictionary and the outline (TOC)."""
+
 import hashlib
 import re
 import unicodedata

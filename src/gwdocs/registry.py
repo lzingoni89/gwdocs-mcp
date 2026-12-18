@@ -3,6 +3,7 @@
 The library directory is the source of truth; the index follows it. Statuses (current/superseded) are
 derived by the index on every change, so the registry only decides what to (re)index or remove.
 """
+
 import json
 import os
 import re
@@ -78,7 +79,7 @@ def read_product_map(library_dir) -> dict[str, list[str]]:
     except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError
         raise ValueError(f"invalid product map {path}: {exc}") from None
     if not isinstance(data, dict) or not all(isinstance(products, list) for products in data.values()):
-        raise ValueError(f"invalid product map {path}: expected {{\"<doc_id>\": [\"<product>\", ...]}}")
+        raise ValueError(f'invalid product map {path}: expected {{"<doc_id>": ["<product>", ...]}}')
     return {doc_id: normalize_products(products) for doc_id, products in data.items()}
 
 
@@ -167,9 +168,7 @@ def scan_library(library_dir) -> list[Path]:
     if not root.is_dir():
         return []
     return sorted(
-        manifest.parent
-        for manifest in root.glob("*/*/manifest.json")
-        if manifest.is_file() and not any(part.startswith(".") for part in manifest.parent.relative_to(root).parts)
+        manifest.parent for manifest in root.glob("*/*/manifest.json") if manifest.is_file() and not any(part.startswith(".") for part in manifest.parent.relative_to(root).parts)
     )
 
 
@@ -256,10 +255,12 @@ def stale_versions(library_dir, pipeline_version: str | None = None) -> list[dic
             continue
         key = f"{manifest['doc_id']}/{manifest['version_id']}" if {"doc_id", "version_id"} <= manifest.keys() else None
         source = version_dir / "source.pdf"
-        stale.append({
-            "version_key": key or "/".join(version_dir.relative_to(root).parts),
-            "version_dir": version_dir,
-            "pipeline_version": found,
-            "source_pdf": source if source.is_file() else None,
-        })
+        stale.append(
+            {
+                "version_key": key or "/".join(version_dir.relative_to(root).parts),
+                "version_dir": version_dir,
+                "pipeline_version": found,
+                "source_pdf": source if source.is_file() else None,
+            }
+        )
     return stale

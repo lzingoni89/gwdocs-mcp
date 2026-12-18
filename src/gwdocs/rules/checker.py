@@ -4,6 +4,7 @@ The check is textual: comments are removed, then imports (`import`, `import stat
 fully qualified names and the simple names of imported classes are matched against each rule's patterns.
 Nothing is compiled or type-checked, so calls through variables stay out of reach.
 """
+
 import re
 from bisect import bisect_right
 from functools import lru_cache
@@ -25,7 +26,9 @@ INTERNAL_PREFIXES = ("com.guidewire.", "gw.internal.")
 TEST_PATH = "/src/test/"
 CHECKS = ("jdbc", "file_system", "keystore", "multithreading", "logger", "cryptography", "internal_api")
 DEFAULT_WORDING = {
-    "fix.with": "use {1} instead", "remove": "must be removed", "no.fix": "no replacement yet",
+    "fix.with": "use {1} instead",
+    "remove": "must be removed",
+    "no.fix": "no replacement yet",
     "notexist": "internal package without a known replacement",
 }
 MAX_RELATED = 20
@@ -219,8 +222,14 @@ def _message(rule: dict) -> str:
 
 
 def _finding(rule: dict, line: int, match: str, message: str, level: str | None = None, replacement: str | None = None) -> dict:
-    finding = {"rule_id": rule["id"], "standard": rule.get("standard"), "level": level or rule.get("level") or "WARNING",
-               "line": line, "match": match, "message": message.replace("{0}", match)}
+    finding = {
+        "rule_id": rule["id"],
+        "standard": rule.get("standard"),
+        "level": level or rule.get("level") or "WARNING",
+        "line": line,
+        "match": match,
+        "message": message.replace("{0}", match),
+    }
     if replacement:
         finding["replacement"] = replacement
     return finding
@@ -268,7 +277,7 @@ def _guarded(body: str, guard_regexes: list[str]) -> list[tuple[int, int]]:
         close = _closing(body, match.end() - 1, "(", ")")
         if close is None:
             continue
-        condition = body[match.end():close]
+        condition = body[match.end() : close]
         if _NEGATION.search(condition) or not any(regex.search(condition) for regex in guards):
             continue
         start = close + 1
@@ -300,7 +309,7 @@ def _file_system(rule: dict, source: _Source, path: str | None) -> list[dict]:
         if match not in method_regex:
             found.append(_finding(rule, source.line(ref.start), match, _message(rule)))
             continue
-        method = ref.resolved[len(match) + 1:]
+        method = ref.resolved[len(match) + 1 :]
         regex = _regex(method_regex[match])
         if method and "." not in method and regex and regex.fullmatch(method) and _CALL_AFTER.match(source.body, ref.end):
             found.append(_finding(rule, source.line(ref.start), f"{match}.{method}", _message(rule)))
@@ -335,8 +344,7 @@ def _internal_api(rule: dict, entries: dict, source: _Source, allowed: set[str])
     found = []
     for ref in source.refs:
         line = source.line(ref.start)
-        key = next((prefix for prefix in _prefixes(ref.resolved)
-                    if prefix in entries and (prefix not in members or _hit(ref.literal, prefix))), None)
+        key = next((prefix for prefix in _prefixes(ref.resolved) if prefix in entries and (prefix not in members or _hit(ref.literal, prefix))), None)
         if key:
             found.append(_internal_finding(rule, line, key, entries[key]))
         elif ref.resolved.startswith(INTERNAL_PREFIXES) and not _first_prefix(ref.resolved, known):
@@ -393,15 +401,26 @@ def rules_summary(ruleset: dict) -> dict:
             counts = {"internal_api": len(entries)} if entries else {}
         else:
             counts = {kind: len(value) for kind, value in (rule.get("patterns") or {}).items() if value}
-        rules.append({
-            "id": rule["id"], "title": rule.get("title"), "standard": rule.get("standard"), "level": rule.get("level"),
-            "description": rule.get("description"), "applies_to": rule.get("applies_to") or [], "checked": rule_active(rule, entries),
-            "patterns": counts,
-        })
+        rules.append(
+            {
+                "id": rule["id"],
+                "title": rule.get("title"),
+                "standard": rule.get("standard"),
+                "level": rule.get("level"),
+                "description": rule.get("description"),
+                "applies_to": rule.get("applies_to") or [],
+                "checked": rule_active(rule, entries),
+                "patterns": counts,
+            }
+        )
     return {
-        "language": ruleset.get("language"), "version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules,
+        "language": ruleset.get("language"),
+        "version": ruleset.get("version"),
+        "imported_at": ruleset.get("imported_at"),
+        "rules": rules,
         "reference_rules": [{"id": rule["id"], "title": rule.get("title")} for rule in ruleset.get("reference_rules", [])],
-        "internal_api_entries": len(entries), "limits": LIMITS,
+        "internal_api_entries": len(entries),
+        "limits": LIMITS,
     }
 
 
@@ -410,9 +429,13 @@ def lookup_internal_api(ruleset: dict, symbol: str, limit: int = MAX_RELATED) ->
     entries = ruleset.get("internal_api") or {}
     symbol = symbol.strip()
     if symbol in entries:
-        return {"ruleset_version": ruleset.get("version"), "symbol": symbol, "match": {"key": symbol, **entries[symbol]},
-                "related": [], "truncated": False}
+        return {"ruleset_version": ruleset.get("version"), "symbol": symbol, "match": {"key": symbol, **entries[symbol]}, "related": [], "truncated": False}
     cls = _class_part(symbol.removesuffix("()"))
     related = sorted(key for key in entries if _hit(key, cls) or key.startswith(symbol))
-    return {"ruleset_version": ruleset.get("version"), "symbol": symbol, "match": None,
-            "related": [{"key": key, **entries[key]} for key in related[:limit]], "truncated": len(related) > limit}
+    return {
+        "ruleset_version": ruleset.get("version"),
+        "symbol": symbol,
+        "match": None,
+        "related": [{"key": key, **entries[key]} for key in related[:limit]],
+        "truncated": len(related) > limit,
+    }

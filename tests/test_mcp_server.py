@@ -1,4 +1,5 @@
 """MCP server over a temporary index with synthetic versions and a fake embedder, plus a stdio smoke test."""
+
 import base64
 import hashlib
 import json
@@ -40,7 +41,7 @@ TITLE = "Integration Guide"
 ROOT, BUILD, ADVANCED, ROUTES = (TITLE,), (TITLE, "Build settings"), (TITLE, "Build settings", "Advanced"), (TITLE, "Camel routes")
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 # A fenced listing with blank lines inside: a naive "cut at the last blank line" would split it.
-ROUTE_CODE = "```java\npublic class Routes extends RouteBuilder {\n\n    public void configure() {\n\n" + "        from(\"direct:a\").to(\"direct:b\");\n\n" * 12 + "    }\n}\n```"
+ROUTE_CODE = "```java\npublic class Routes extends RouteBuilder {\n\n    public void configure() {\n\n" + '        from("direct:a").to("direct:b");\n\n' * 12 + "    }\n}\n```"
 TOC = [
     {"level": 1, "title": TITLE, "page": 1, "path": list(ROOT)},
     {"level": 2, "title": "Build settings", "page": 2, "path": list(BUILD)},
@@ -83,10 +84,19 @@ def make_version(library: Path, release: str) -> Path:
     (version_dir / "images" / "p1_1.png").write_bytes(PNG)
     (version_dir / "secret.txt").write_text("not an image", encoding="utf-8")
     manifest = {
-        "doc_id": DOC, "version_id": version_dir.name, "release": release, "revision": "2026-01-01",
-        "document_name": TITLE, "title": TITLE, "source_sha256": hashlib.sha256(release.encode()).hexdigest(),
-        "page_count": 3, "pages_converted": [1, 2, 3], "toc": TOC, "pipeline_version": "1",
-        "products": ["IntegrationGateway"], "ingested_at": "2026-10-13T00:00:00+00:00",
+        "doc_id": DOC,
+        "version_id": version_dir.name,
+        "release": release,
+        "revision": "2026-01-01",
+        "document_name": TITLE,
+        "title": TITLE,
+        "source_sha256": hashlib.sha256(release.encode()).hexdigest(),
+        "page_count": 3,
+        "pages_converted": [1, 2, 3],
+        "toc": TOC,
+        "pipeline_version": "1",
+        "products": ["IntegrationGateway"],
+        "ingested_at": "2026-10-13T00:00:00+00:00",
     }
     (version_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (version_dir / "blocks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in blocks(release)), encoding="utf-8")
@@ -145,6 +155,7 @@ def section_ids() -> dict[tuple, str]:
 
 # --- discovery -----------------------------------------------------------------------------------
 
+
 async def test_server_lists_its_tools_with_typed_schemas_and_instructions(server):
     async with Client(server) as client:
         assert client.server_info.name == "gwdocs"
@@ -174,11 +185,11 @@ async def test_server_lists_its_tools_with_typed_schemas_and_instructions(server
 
 # --- search_docs ---------------------------------------------------------------------------------
 
+
 async def test_search_docs_returns_compact_hits_with_truncated_text(server):
     data = payload(await call(server, "search_docs", query="allowOverwrite"))
     first = data["hits"][0]
-    assert set(first) >= {"rank", "score", "document_name", "doc_id", "release", "version_key", "section_id",
-                          "section_path", "pages", "text", "truncated"}
+    assert set(first) >= {"rank", "score", "document_name", "doc_id", "release", "version_key", "section_id", "section_path", "pages", "text", "truncated"}
     assert first["rank"] == 1 and first["version_key"] == KEY and first["doc_id"] == DOC
     assert first["section_path"] == "Integration Guide > Build settings" and first["pages"] == "2"
     assert first["section_id"] == section_ids()[BUILD]
@@ -216,6 +227,7 @@ async def test_embedder_comes_from_the_factory_once_and_stays_warm(index_file):
 
 
 # --- get_section ---------------------------------------------------------------------------------
+
 
 async def test_get_section_returns_metadata_children_and_markdown(server):
     ids = section_ids()
@@ -270,6 +282,7 @@ async def test_get_section_errors_are_tool_errors(server):
 
 # --- get_page / list_documents / get_toc ----------------------------------------------------------
 
+
 async def test_get_page_returns_markdown_with_section_paths(server):
     data = payload(await call(server, "get_page", version_key=KEY, page=3))
     assert data["page"] == 3 and data["release"] == "2024.11" and data["page_count"] == 3
@@ -305,6 +318,7 @@ async def test_get_toc_returns_a_tree_with_resolvable_section_ids(server):
 
 # --- get_image -----------------------------------------------------------------------------------
 
+
 async def test_get_image_returns_image_content(server):
     result = await call(server, "get_image", version_key=KEY, image_path="images/p1_1.png")
     assert not result.is_error
@@ -313,13 +327,15 @@ async def test_get_image_returns_image_content(server):
     assert base64.b64decode(content.data) == PNG
 
 
-@pytest.mark.parametrize("image_path", ["../../../index.sqlite", "..\\2023.10_2026-01-01\\images\\p1_1.png", "C:/Windows/win.ini",
-                                        "/etc/passwd", "secret.txt", "manifest.json", "images/missing.png"])
+@pytest.mark.parametrize(
+    "image_path", ["../../../index.sqlite", "..\\2023.10_2026-01-01\\images\\p1_1.png", "C:/Windows/win.ini", "/etc/passwd", "secret.txt", "manifest.json", "images/missing.png"]
+)
 async def test_get_image_rejects_traversal_and_non_images(server, image_path):
     assert error_text(await call(server, "get_image", version_key=KEY, image_path=image_path))
 
 
 # --- missing index -------------------------------------------------------------------------------
+
 
 async def test_tools_explain_how_to_build_a_missing_index(tmp_path, embedder):
     missing = tmp_path / "nothing" / "index.sqlite"
@@ -355,6 +371,7 @@ async def test_warmup_loads_the_embedder_in_the_background(index_file):
 
 # --- Cloud Assurance rules -----------------------------------------------------------------------
 
+
 @pytest.fixture
 def rules_library(tmp_path) -> Path:
     library = tmp_path / "rules-library"
@@ -373,9 +390,14 @@ async def test_list_assurance_rules_summarises_the_current_ruleset(rules_server)
     assert (data["language"], data["version"], data["internal_api_entries"], data["limits"]) == ("java", "9.9.9", 8, LIMITS)
     assert [rule["id"] for rule in data["rules"]] == [f"JPD-00{n}" for n in range(1, 8)]
     assert data["rules"][0] == {
-        "id": "JPD-001", "title": "Example JDBC usage", "standard": "IS-EXM-0001", "level": "ERROR",
+        "id": "JPD-001",
+        "title": "Example JDBC usage",
+        "standard": "IS-EXM-0001",
+        "level": "ERROR",
         "description": "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review.",
-        "applies_to": [], "checked": True, "patterns": {"classes": 2, "packages": 1},
+        "applies_to": [],
+        "checked": True,
+        "patterns": {"classes": 2, "packages": 1},
     }
     assert data["rules"][1]["patterns"] == {"classes": 5, "method_regex": 3, "guard_regexes": 2}
     assert data["rules"][4]["applies_to"] == ["IntegrationGateway"]
@@ -387,38 +409,46 @@ async def test_list_assurance_rules_summarises_the_current_ruleset(rules_server)
 
 async def test_check_code_returns_findings_version_and_limits(rules_server):
     code = "import com.example.jdbc.Driver;\nimport org.example.log.Logger;\nimport com.example.io.Disk;\n\nclass A {\n    Disk d = new Disk();\n}\n"
-    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver",
-            "message": "JDBC is not allowed"}
-    logger = {"rule_id": "JPD-005", "standard": None, "level": "WARNING", "line": 2, "match": "org.example.log.Logger",
-              "message": "Use the approved logger"}
-    disk = {"rule_id": "JPD-002", "standard": None, "level": "WARNING", "line": 6, "match": "com.example.io.Disk",
-            "message": "File system access is not allowed"}
+    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver", "message": "JDBC is not allowed"}
+    logger = {"rule_id": "JPD-005", "standard": None, "level": "WARNING", "line": 2, "match": "org.example.log.Logger", "message": "Use the approved logger"}
+    disk = {"rule_id": "JPD-002", "standard": None, "level": "WARNING", "line": 6, "match": "com.example.io.Disk", "message": "File system access is not allowed"}
     data = payload(await call(rules_server, "check_code", code=code, language="java"))
     assert data == {"ruleset_version": "9.9.9", "findings": [jdbc, logger, disk], "limits": LIMITS}
     data = payload(await call(rules_server, "check_code", code=code, language="java", product="policy center", path="C:/app/src/test/java/A.java"))
     assert data["findings"] == [jdbc]
     gosu = payload(await call(rules_server, "check_code", code="uses com.example.internal.Thing\n", language="gosu"))
-    assert gosu["findings"] == [{"rule_id": "JPD-007", "standard": None, "level": "WARNING", "line": 1, "match": "com.example.internal.Thing",
-                                 "message": "Replace it with com.example.api.Thing", "replacement": "com.example.api.Thing"}]
+    assert gosu["findings"] == [
+        {
+            "rule_id": "JPD-007",
+            "standard": None,
+            "level": "WARNING",
+            "line": 1,
+            "match": "com.example.internal.Thing",
+            "message": "Replace it with com.example.api.Thing",
+            "replacement": "com.example.api.Thing",
+        }
+    ]
     assert "unknown language 'kotlin'" in error_text(await call(rules_server, "check_code", code=code, language="kotlin"))
 
 
 async def test_lookup_internal_api_finds_the_key_or_related_keys(rules_server):
     async with Client(rules_server) as client:
+
         async def lookup(symbol):
             return payload(await client.call_tool("lookup_internal_api", {"symbol": symbol}))
 
         assert await lookup("com.example.internal.Thing") == {
-            "ruleset_version": "9.9.9", "symbol": "com.example.internal.Thing",
+            "ruleset_version": "9.9.9",
+            "symbol": "com.example.internal.Thing",
             "match": {"key": "com.example.internal.Thing", "replacement": "com.example.api.Thing", "level": "WARNING"},
-            "related": [], "truncated": False,
+            "related": [],
+            "truncated": False,
         }
         compute = {"key": "com.example.internal.Util.compute()", "replacement": None, "level": "WARNING"}
         for symbol in ("com.example.internal.Util", "com.example.internal.Util.compute", "com.example.internal.Util.other()"):
             data = await lookup(symbol)
             assert (data["match"], data["related"], data["truncated"]) == (None, [compute], False), symbol
-        assert (await lookup("com.example.internal.G"))["related"] == [
-            {"key": "com.example.internal.Gone", "replacement": None, "level": "ERROR", "remove": True}]
+        assert (await lookup("com.example.internal.G"))["related"] == [{"key": "com.example.internal.Gone", "replacement": None, "level": "ERROR", "remove": True}]
         assert (await lookup("com.example.nothing.Here"))["related"] == []
         assert "symbol" in error_text(await client.call_tool("lookup_internal_api", {"symbol": "  "}))
 
@@ -437,8 +467,11 @@ async def test_rule_tools_ask_for_an_import_without_a_ruleset(tmp_path, index_fi
     library = tmp_path / "empty-library"
     server = mcp_server.build_server(index_file, embedder_factory=lambda: embedder, warmup=False, library=library)
     async with Client(server) as client:
-        for name, args in (("list_assurance_rules", {}), ("check_code", {"code": "class A {}", "language": "java"}),
-                           ("lookup_internal_api", {"symbol": "com.example.internal.Thing"})):
+        for name, args in (
+            ("list_assurance_rules", {}),
+            ("check_code", {"code": "class A {}", "language": "java"}),
+            ("lookup_internal_api", {"symbol": "com.example.internal.Thing"}),
+        ):
             assert "gwdocs rules import <zip>" in error_text(await client.call_tool(name, args))
     assert not library.exists()
 
@@ -455,13 +488,25 @@ async def test_rule_tools_work_without_a_documentation_index(tmp_path, embedder,
 
 # --- InsuranceSuite Cloud Assurance rules --------------------------------------------------------
 
+
 def suite_section(*indexes: int) -> dict:
     rules = expected_suite_rules()
-    return {"version": SUITE_VERSION, "studio_version": SUITE_STUDIO_VERSION, "rules": [
-        {"id": rules[i]["id"], "title": rules[i]["title"], "language": rules[i]["language"], "standard": rules[i]["standard"],
-         "level": rules[i]["level"], "description": rules[i]["description"], "checked": False}
-        for i in indexes
-    ]}
+    return {
+        "version": SUITE_VERSION,
+        "studio_version": SUITE_STUDIO_VERSION,
+        "rules": [
+            {
+                "id": rules[i]["id"],
+                "title": rules[i]["title"],
+                "language": rules[i]["language"],
+                "standard": rules[i]["standard"],
+                "level": rules[i]["level"],
+                "description": rules[i]["description"],
+                "checked": False,
+            }
+            for i in indexes
+        ],
+    }
 
 
 async def test_list_assurance_rules_adds_the_insurancesuite_section_for_java_and_gosu(rules_library, tmp_path, index_file, embedder):
@@ -474,22 +519,23 @@ async def test_list_assurance_rules_adds_the_insurancesuite_section_for_java_and
     assert java == {**before[0], "insurancesuite": suite_section(5, 6)}
     assert gosu == {**before[1], "insurancesuite": suite_section(0, 1, 6)}
     assert java["insurancesuite"]["rules"][0] == {
-        "id": "JPD-001", "title": "Example JDBC usage", "language": "JAVA", "standard": "IS-EXM-0001", "level": "ERROR",
+        "id": "JPD-001",
+        "title": "Example JDBC usage",
+        "language": "JAVA",
+        "standard": "IS-EXM-0001",
+        "level": "ERROR",
         "description": "Follow standard IS-EXM-0001: never open database connections directly.\n- Use the data access API.\n- Ask & review.",
         "checked": False,
     }
 
 
-async def test_list_assurance_rules_for_xml_json_and_yaml_returns_only_the_insurancesuite_section(rules_library, tmp_path, index_file,
-                                                                                                   embedder):
+async def test_list_assurance_rules_for_xml_json_and_yaml_returns_only_the_insurancesuite_section(rules_library, tmp_path, index_file, embedder):
     import_plugin(suite_zip(tmp_path / "suite"), rules_library)
     server = rules_server_of(rules_library, index_file, embedder)
     async with Client(server) as client:
-        listed = {language: payload(await client.call_tool("list_assurance_rules", {"language": language}))
-                  for language in ("xml", "json", "yaml")}
+        listed = {language: payload(await client.call_tool("list_assurance_rules", {"language": language})) for language in ("xml", "json", "yaml")}
         unknown = error_text(await client.call_tool("list_assurance_rules", {"language": "kotlin"}))
-    assert listed == {"xml": {"insurancesuite": suite_section(4, 6)}, "json": {"insurancesuite": suite_section(2, 6)},
-                      "yaml": {"insurancesuite": suite_section(3, 6)}}
+    assert listed == {"xml": {"insurancesuite": suite_section(4, 6)}, "json": {"insurancesuite": suite_section(2, 6)}, "yaml": {"insurancesuite": suite_section(3, 6)}}
     assert "unknown language 'kotlin'; expected java, gosu, xml, json or yaml" in unknown
 
 
@@ -507,8 +553,10 @@ async def test_list_assurance_rules_with_only_the_insurancesuite_ruleset(tmp_pat
 async def test_xml_rules_without_the_insurancesuite_ruleset_ask_for_its_import(rules_library, index_file, embedder):
     async with Client(rules_server_of(rules_library, index_file, embedder)) as client:
         text = error_text(await client.call_tool("list_assurance_rules", {"language": "xml"}))
-    assert text == (f"Error executing tool list_assurance_rules: No InsuranceSuite Cloud Assurance ruleset has been imported into {rules_library}. Ask the user to import the "
-                    "InsuranceSuite Cloud Assurances plugin with `gwdocs rules import <zip>`.")
+    assert text == (
+        f"Error executing tool list_assurance_rules: No InsuranceSuite Cloud Assurance ruleset has been imported into {rules_library}. Ask the user to import the "
+        "InsuranceSuite Cloud Assurances plugin with `gwdocs rules import <zip>`."
+    )
 
 
 async def test_check_code_is_unchanged_by_the_insurancesuite_ruleset(rules_library, tmp_path, index_file, embedder):
@@ -516,22 +564,32 @@ async def test_check_code_is_unchanged_by_the_insurancesuite_ruleset(rules_libra
     gosu = "uses com.example.jdbc.Driver\nuses com.example.internal.Thing\n\nvar d = new Driver()\n"
     server = rules_server_of(rules_library, index_file, embedder)
     async with Client(server) as client:
-        before = [payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
-                  payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"}))]
+        before = [
+            payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
+            payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"})),
+        ]
     import_plugin(suite_zip(tmp_path / "suite"), rules_library)
     async with Client(server) as client:
-        after = [payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
-                 payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"}))]
+        after = [
+            payload(await client.call_tool("check_code", {"code": java, "language": "java"})),
+            payload(await client.call_tool("check_code", {"code": gosu, "language": "gosu"})),
+        ]
     assert after == before
-    assert [[finding["rule_id"] for finding in result["findings"]] for result in before] == [["JPD-001", "JPD-001"],
-                                                                                            ["JPD-001", "JPD-007", "JPD-001"]]
+    assert [[finding["rule_id"] for finding in result["findings"]] for result in before] == [["JPD-001", "JPD-001"], ["JPD-001", "JPD-007", "JPD-001"]]
 
 
 # --- Guidewire Studio inspections ----------------------------------------------------------------
 
 STUDIO_GOSU = "uses com.example.internal.Thing\n\nvar d = new Date()\nvar e = new Date(1)\n"
-THING = {"rule_id": "JPD-007", "standard": None, "level": "WARNING", "line": 1, "match": "com.example.internal.Thing",
-         "message": "Replace it with com.example.api.Thing", "replacement": "com.example.api.Thing"}
+THING = {
+    "rule_id": "JPD-007",
+    "standard": None,
+    "level": "WARNING",
+    "line": 1,
+    "match": "com.example.internal.Thing",
+    "message": "Replace it with com.example.api.Thing",
+    "replacement": "com.example.api.Thing",
+}
 NEW_DATE = {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 3, "match": "new Date()", "message": "Use the example date utility"}
 
 
@@ -562,7 +620,7 @@ async def test_check_code_on_gosu_adds_the_studio_findings(studio_library, index
 
 async def test_check_code_on_gosu_reports_a_redundant_semicolon_with_the_inspection_title(studio_library, index_file, embedder):
     server = rules_server_of(studio_library, index_file, embedder)
-    data = payload(await call(server, "check_code", code="var d = new Date();\nvar s = \"x;\"\n", language="gosu"))
+    data = payload(await call(server, "check_code", code='var d = new Date();\nvar s = "x;"\n', language="gosu"))
     semicolon = {"rule_id": "XT-009", "standard": None, "level": "INFO", "line": 1, "match": ";", "message": "Example semicolon"}
     assert data["findings"] == [semicolon, {**NEW_DATE, "line": 1}]
 
@@ -585,12 +643,10 @@ async def test_java_check_code_and_rules_are_unchanged_by_a_studio_ruleset(rules
     code = "import com.example.jdbc.Driver;\n\nclass A {\n    Object d = new Date();\n}\n"
     server = rules_server_of(rules_library, index_file, embedder)
     async with Client(server) as client:
-        before = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})),
-                  payload(await client.call_tool("list_assurance_rules", {}))]
+        before = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})), payload(await client.call_tool("list_assurance_rules", {}))]
     import_studio(studio_dir(tmp_path / "app"), rules_library)
     async with Client(server) as client:
-        after = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})),
-                 payload(await client.call_tool("list_assurance_rules", {}))]
+        after = [payload(await client.call_tool("check_code", {"code": code, "language": "java"})), payload(await client.call_tool("list_assurance_rules", {}))]
     assert after == before
     assert set(before[0]) == {"ruleset_version", "findings", "limits"} and [f["rule_id"] for f in before[0]["findings"]] == ["JPD-001"]
 
@@ -606,11 +662,16 @@ async def test_list_assurance_rules_for_gosu_adds_the_studio_section(studio_libr
     assert set(studio) == {"version", "imported_at", "rules"} and studio["version"] == "7.7.7"
     assert studio["imported_at"] == current_ruleset(studio_library, "studio")["imported_at"]
     assert studio["rules"][0] == {
-        "id": "XT-026", "title": "Example use of new Date", "group": "Example general", "language": "Gosu", "level": "WARNING",
-        "enabled_by_default": True, "description": "Reports new Date().", "checked": True,
+        "id": "XT-026",
+        "title": "Example use of new Date",
+        "group": "Example general",
+        "language": "Gosu",
+        "level": "WARNING",
+        "enabled_by_default": True,
+        "description": "Reports new Date().",
+        "checked": True,
     }
-    assert [(rule["id"], rule["checked"]) for rule in studio["rules"]] == [
-        ("XT-026", True), ("XT-009", True), ("XT-030", True), ("GS-002", False)]
+    assert [(rule["id"], rule["checked"]) for rule in studio["rules"]] == [("XT-026", True), ("XT-009", True), ("XT-030", True), ("GS-002", False)]
 
 
 SEMICOLON = {"rule_id": "XT-009", "standard": None, "level": "INFO", "line": 1, "match": ";", "message": "Example semicolon"}
@@ -632,11 +693,10 @@ async def test_check_code_default_is_unchanged_and_java_ignores_style(studio_lib
     server = rules_server_of(studio_library, index_file, embedder)
     java = "import com.example.jdbc.Driver;\n\nclass A {\n    private int count = 1;\n}\n"
     async with Client(server) as client:
-        gosu = payload(await client.call_tool("check_code", {"code": "var d = new Date();\nvar s = \"x;\"\n", "language": "gosu"}))
+        gosu = payload(await client.call_tool("check_code", {"code": 'var d = new Date();\nvar s = "x;"\n', "language": "gosu"}))
         java_on = payload(await client.call_tool("check_code", {"code": java, "language": "java"}))
         java_off = payload(await client.call_tool("check_code", {"code": java, "language": "java", "style": False}))
-    assert gosu == {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "findings": [SEMICOLON, {**NEW_DATE, "line": 1}],
-                    "limits": f"{LIMITS} {STUDIO_LIMITS}"}
+    assert gosu == {"ruleset_version": "9.9.9", "studio_version": "7.7.7", "findings": [SEMICOLON, {**NEW_DATE, "line": 1}], "limits": f"{LIMITS} {STUDIO_LIMITS}"}
     assert java_off == java_on and [finding["rule_id"] for finding in java_on["findings"]] == ["JPD-001"]
 
 
@@ -644,8 +704,15 @@ async def test_list_assurance_rules_marks_the_style_inspections(studio_library, 
     rules = payload(await call(rules_server_of(studio_library, index_file, embedder), "list_assurance_rules", language="gosu"))["studio"]["rules"]
     assert [rule["id"] for rule in rules if "style" in rule] == ["XT-009"]
     assert rules[1] == {
-        "id": "XT-009", "title": "Example semicolon", "group": "Example style", "language": "Gosu", "level": "INFO",
-        "enabled_by_default": False, "description": "Reports a semicolon.", "checked": True, "style": True,
+        "id": "XT-009",
+        "title": "Example semicolon",
+        "group": "Example style",
+        "language": "Gosu",
+        "level": "INFO",
+        "enabled_by_default": False,
+        "description": "Reports a semicolon.",
+        "checked": True,
+        "style": True,
     }
 
 
@@ -684,12 +751,15 @@ async def test_lookup_gosu_error_finds_the_catalog_entries_of_a_key_or_a_message
     assert current_ruleset(studio_library, "studio")["gosu_errors"] == EXPECTED_GOSU_ERRORS
     server = rules_server_of(studio_library, index_file, embedder)
     async with Client(server) as client:
+
         async def lookup(**arguments):
             return payload(await client.call_tool("lookup_gosu_error", arguments))
 
         assert await lookup(text="MSG_EX_ARGUMENTS") == {
-            "version": "7.7.7", "text": "MSG_EX_ARGUMENTS",
-            "matches": [{"key": "MSG_EX_ARGUMENTS", "message": "Expected {0} example arguments but found {1}"}], "truncated": False,
+            "version": "7.7.7",
+            "text": "MSG_EX_ARGUMENTS",
+            "matches": [{"key": "MSG_EX_ARGUMENTS", "message": "Expected {0} example arguments but found {1}"}],
+            "truncated": False,
         }
         assert [m["key"] for m in (await lookup(text="Foo.gs:12: error: Cannot use 'x' as an example value"))["matches"]] == ["MSG_EX_QUOTED"]
         limited = await lookup(text="example symbol arguments example", limit=1)
@@ -731,6 +801,7 @@ async def test_lookup_gosu_error_without_a_studio_ruleset_asks_for_the_import(tm
 
 # --- metadata validation -------------------------------------------------------------------------
 
+
 async def test_validate_metadata_is_described_and_named_in_the_instructions(server):
     async with Client(server) as client:
         assert "validate_metadata" in client.instructions and ".eti" in client.instructions and ".ttx" in client.instructions
@@ -746,18 +817,18 @@ async def test_validate_metadata_is_described_and_named_in_the_instructions(serv
 
 async def test_validate_metadata_checks_content_against_the_studio_schemas(studio_library, index_file, embedder):
     async with Client(rules_server_of(studio_library, index_file, embedder)) as client:
+
         async def validate(**arguments):
             return payload(await client.call_tool("validate_metadata", arguments))
 
         assert await validate(content=VALID_TYPELIST, kind="typelist") == {"version": "7.7.7", "schema": "typelists.xsd", "valid": True, "errors": []}
-        assert await validate(content=INVALID_ENTITY, kind="entity") == {
-            "version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}
+        assert await validate(content=INVALID_ENTITY, kind="entity") == {"version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}
         assert "content" in error_text(await client.call_tool("validate_metadata", {"content": "  ", "kind": "entity"}))
         assert error_text(await client.call_tool("validate_metadata", {"content": VALID_TYPELIST, "kind": "view"}))
 
 
 async def test_validate_metadata_refuses_a_hand_edited_schema(studio_library, tmp_path, index_file, embedder):
-    #Given
+    # Given
     import_studio(pcf_app(tmp_path / "pcf-app"), studio_library)
     studio = studio_library.resolve() / "rules" / "studio" / "7.7.7" / "schemas"
     pcf_dir = studio_library.resolve() / "rules" / "pcf" / "ExampleCenter"
@@ -766,12 +837,12 @@ async def test_validate_metadata_refuses_a_hand_edited_schema(studio_library, tm
     include_unrecorded(pcf_dir, "pcf.xsd", '<xs:element name="PCF">', '<xs:include schemaLocation="extra.xsd"/>\n  <xs:element name="PCF">')
     server = rules_server_of(studio_library, index_file, embedder)
 
-    #When
+    # When
     typelist = error_text(await call(server, "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
     entity = error_text(await call(server, "validate_metadata", content=VALID_ENTITY, kind="entity"))
     pcf = error_text(await call(server, "validate_metadata", content=VALID_PCF, kind="pcf"))
 
-    #Then
+    # Then
     def refused(name, directory):
         error = NOT_THE_RECORDED.format(name=name, directory=directory)
         return f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMA_FILE.format(error=error)}"
@@ -783,21 +854,21 @@ async def test_validate_metadata_refuses_a_hand_edited_schema(studio_library, tm
 
 
 async def test_validate_metadata_refuses_an_included_schema_whose_content_was_not_recorded(studio_library, index_file, embedder):
-    #Given
+    # Given
     (studio_library / "rules" / "studio" / "7.7.7" / "schemas" / "typecode.xsd").write_text(OUTSIDE_XSD, encoding="utf-8")
     server = rules_server_of(studio_library, index_file, embedder)
 
-    #When
+    # When
     text = error_text(await call(server, "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
 
-    #Then
+    # Then
     assert text.startswith("Error executing tool validate_metadata: cannot compile the metadata schema typelists.xsd: it references ")
     assert text.endswith("/typecode.xsd, not recorded in the imported ruleset")
     assert "OUTSIDE-ONLY-VALUE" not in text
 
 
 async def test_validate_metadata_refuses_a_pcf_schema_without_a_recorded_sha256(rules_library, tmp_path, index_file, embedder):
-    #Given
+    # Given
     import_studio(pcf_app(tmp_path / "pcf-app"), rules_library)
     pcf_dir = rules_library.resolve() / "rules" / "pcf" / "ExampleCenter"
     record = json.loads((pcf_dir / "schema.json").read_text(encoding="utf-8"))
@@ -805,10 +876,10 @@ async def test_validate_metadata_refuses_a_pcf_schema_without_a_recorded_sha256(
     (pcf_dir / "schema.json").write_text(json.dumps(record), encoding="utf-8")
     server = rules_server_of(rules_library, index_file, embedder)
 
-    #When
+    # When
     text = error_text(await call(server, "validate_metadata", content=VALID_PCF, kind="pcf"))
 
-    #Then
+    # Then
     error = NOT_THE_RECORDED.format(name="pcf.xsd", directory=pcf_dir)
     assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMA_FILE.format(error=error)}"
 
@@ -848,16 +919,16 @@ async def test_validate_metadata_asks_to_import_the_application_again_without_sc
 
 
 async def test_validate_metadata_asks_to_import_again_when_the_schemas_are_not_a_mapping(studio_library, index_file, embedder):
-    #Given
+    # Given
     path = studio_library / "rules" / "studio" / "7.7.7" / "ruleset.json"
     ruleset = json.loads(path.read_text(encoding="utf-8"))
     ruleset["schemas"] = ["datamodel.xsd", "typelists.xsd"]
     path.write_text(json.dumps(ruleset), encoding="utf-8")
 
-    #When
+    # When
     text = error_text(await call(rules_server_of(studio_library, index_file, embedder), "validate_metadata", content=VALID_TYPELIST, kind="typelist"))
 
-    #Then
+    # Then
     assert text == f"Error executing tool validate_metadata: {mcp_server.MISSING_SCHEMAS.format(version='7.7.7', library=studio_library)}"
 
 
@@ -872,6 +943,7 @@ async def test_a_studio_ruleset_without_schemas_still_serves_the_other_studio_to
 
 
 # --- stdio ---------------------------------------------------------------------------------------
+
 
 async def test_stdio_server_starts_without_heavy_imports(index_file, tmp_path):
     """Launch `python -m gwdocs.mcp_server` and talk to it over stdio.
@@ -891,14 +963,14 @@ async def test_stdio_server_starts_without_heavy_imports(index_file, tmp_path):
             docs = payload(await client.call_tool("list_documents", {}))["documents"]
     assert names == TOOLS
     assert [d["version_key"] for d in docs] == [KEY, OLD_KEY]
-    imported = {line.rsplit("|", 1)[-1].strip().split(".")[0] for line in errlog_path.read_text(encoding="utf-8").splitlines()
-                if line.startswith("import time:")}
+    imported = {line.rsplit("|", 1)[-1].strip().split(".")[0] for line in errlog_path.read_text(encoding="utf-8").splitlines() if line.startswith("import time:")}
     assert "mcp" in imported and "sqlite_vec" in imported  # the log really lists imports
     assert not imported & {"docling", "torch", "sentence_transformers", "transformers"}
     print(f"stdio server ready in {ready:.2f}s")
 
 
 # --- PCF validation ------------------------------------------------------------------------------
+
 
 @pytest.fixture
 def pcf_library(tmp_path) -> Path:
@@ -909,18 +981,19 @@ def pcf_library(tmp_path) -> Path:
 
 async def test_validate_metadata_checks_pcf_against_the_schema_of_the_product(pcf_library, tmp_path, index_file, embedder):
     async with Client(rules_server_of(pcf_library, index_file, embedder)) as client:
+
         async def validate(**arguments):
             return payload(await client.call_tool("validate_metadata", arguments))
 
         assert await validate(content=VALID_PCF, kind="pcf") == {"product": "ExampleCenter", "schema": "pcf.xsd", "valid": True, "errors": []}
-        assert await validate(content=INVALID_PCF, kind="pcf", product="ExampleCenter") == {
-            "product": "ExampleCenter", "schema": "pcf.xsd", "valid": False, "errors": PCF_ERRORS}
+        assert await validate(content=INVALID_PCF, kind="pcf", product="ExampleCenter") == {"product": "ExampleCenter", "schema": "pcf.xsd", "valid": False, "errors": PCF_ERRORS}
         assert error_text(await client.call_tool("validate_metadata", {"content": VALID_PCF, "kind": "pcf", "product": "Nowhere"})) == (
-            "Error executing tool validate_metadata: no PCF schema imported for product 'Nowhere'; imported products: ExampleCenter")
+            "Error executing tool validate_metadata: no PCF schema imported for product 'Nowhere'; imported products: ExampleCenter"
+        )
         import_studio(pcf_app(tmp_path / "other", product="OtherCenter", code="ot", xsd=OTHER_PCF_XSD), pcf_library)
         assert error_text(await client.call_tool("validate_metadata", {"content": VALID_PCF, "kind": "pcf"})) == (
-            "Error executing tool validate_metadata: PCF schemas are imported for several products (ExampleCenter, OtherCenter); "
-            "pass the product")
+            "Error executing tool validate_metadata: PCF schemas are imported for several products (ExampleCenter, OtherCenter); pass the product"
+        )
         other = await validate(content=VALID_PCF, kind="pcf", product="OtherCenter")
         assert (other["product"], other["valid"]) == ("OtherCenter", False)
 

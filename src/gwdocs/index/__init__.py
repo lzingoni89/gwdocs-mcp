@@ -1,4 +1,5 @@
 """Search index over ingested document versions: chunks, SQLite FTS5 + sqlite-vec, hybrid search."""
+
 from gwdocs.index.chunking import Chunk, chunk_blocks
 from gwdocs.index.embed import Embedder, SentenceTransformerEmbedder
 from gwdocs.index.retrieve import get_page, get_section, list_documents, resolve_image

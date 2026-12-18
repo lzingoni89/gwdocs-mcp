@@ -1,4 +1,5 @@
 """Version registry: release ordering, current/superseded, dedup, products and library sync."""
+
 import hashlib
 import json
 import shutil
@@ -27,8 +28,17 @@ from gwdocs.registry import (
 DOC = "billing-guide"
 
 
-def make_version(root: Path, release: str, revision: str = "2026-01-01", *, doc_id: str = DOC, sha: str | None = None,
-                 pipeline: str | None = "1", text: str = "Invoices are grouped into billing plans.", **extra) -> Path:
+def make_version(
+    root: Path,
+    release: str,
+    revision: str = "2026-01-01",
+    *,
+    doc_id: str = DOC,
+    sha: str | None = None,
+    pipeline: str | None = "1",
+    text: str = "Invoices are grouped into billing plans.",
+    **extra,
+) -> Path:
     version_dir = root / doc_id / f"{release}_{revision}"
     version_dir.mkdir(parents=True)
     path = ("Billing Guide",)
@@ -36,10 +46,18 @@ def make_version(root: Path, release: str, revision: str = "2026-01-01", *, doc_
     for i, block in enumerate(blocks):
         block["id"] = f"p1-{i}"
     manifest = {
-        "doc_id": doc_id, "version_id": version_dir.name, "release": release, "revision": revision,
-        "document_name": "Billing Guide", "title": "Billing Guide",
+        "doc_id": doc_id,
+        "version_id": version_dir.name,
+        "release": release,
+        "revision": revision,
+        "document_name": "Billing Guide",
+        "title": "Billing Guide",
         "source_sha256": sha or hashlib.sha256(f"{doc_id}/{release}/{revision}".encode()).hexdigest(),
-        "page_count": 1, "pages_converted": [1], "toc": [], "ingested_at": "2026-10-13T00:00:00+00:00", **extra,
+        "page_count": 1,
+        "pages_converted": [1],
+        "toc": [],
+        "ingested_at": "2026-10-13T00:00:00+00:00",
+        **extra,
     }
     if pipeline is not None:
         manifest["pipeline_version"] = pipeline
@@ -66,6 +84,7 @@ def root(tmp_path: Path) -> Path:
 
 # --- pure ordering -------------------------------------------------------------------------------
 
+
 def test_release_key_is_numeric_and_non_numeric_sorts_lowest():
     assert release_key("2024.11") == (1, (2024, 11))
     assert release_key(" 2025.03 ") == (1, (2025, 3))
@@ -83,6 +102,7 @@ def test_version_rank_orders_by_import_time_only():
 
 
 # --- current vs superseded -----------------------------------------------------------------------
+
 
 def test_last_imported_version_is_current_whatever_its_release(conn, root):
     embedder = FakeEmbedder()
@@ -124,6 +144,7 @@ def test_other_documents_are_not_affected(conn, root):
 
 # --- dedup ---------------------------------------------------------------------------------------
 
+
 def test_unchanged_reindex_does_not_call_the_embedder(conn, root):
     embedder = FakeEmbedder()
     version = make_version(root, "2024.11")
@@ -164,6 +185,7 @@ def test_same_pdf_under_another_key_is_reported_as_duplicate(conn, root):
 
 
 # --- products ------------------------------------------------------------------------------------
+
 
 def test_normalize_products():
     raw = [" policycenter ", "Integration Gateway", "PolicyCenter", "app-events", "", "My  Custom   Tag", "my custom tag"]
@@ -250,6 +272,7 @@ def test_sync_applies_the_product_map_to_every_version(conn, root):
 
 # --- library operations --------------------------------------------------------------------------
 
+
 def test_scan_library_skips_temp_dirs_and_dirs_without_manifest(root):
     real = make_version(root, "2024.11")
     make_version(root, "2025.03").rename(root / DOC / ".2025.03_2026-01-01.tmp-abc123")
@@ -289,7 +312,8 @@ def test_sync_library_reports_broken_versions_and_continues(conn, root):
 
 
 @pytest.mark.parametrize(
-    "key", ["", "..", "../outside", f"{DOC}/../../outside", "C:/Windows", "/etc/passwd", DOC, f"{DOC}/a/b", f"{DOC}/.."],
+    "key",
+    ["", "..", "../outside", f"{DOC}/../../outside", "C:/Windows", "/etc/passwd", DOC, f"{DOC}/a/b", f"{DOC}/.."],
 )
 def test_remove_document_version_rejects_traversal(conn, root, tmp_path, key):
     make_version(root, "2024.11")
@@ -347,6 +371,7 @@ def test_list_documents_reports_registry_fields(conn, root):
 
 
 # --- index format --------------------------------------------------------------------------------
+
 
 def test_a_forced_sync_upgrades_an_old_format_index_keeping_the_embedding_cache(conn, root):
     embedder = FakeEmbedder()
@@ -414,10 +439,13 @@ def test_version_path_is_stored_relative_to_the_index_directory(conn, root):
     assert stored_path(conn, f"{DOC}/2024.11_2026-01-01") == f"library/{DOC}/2024.11_2026-01-01"
 
 
-@pytest.mark.parametrize("foreign", [
-    "C:\\gw\\elsewhere\\library\\billing-guide\\2024.11_2026-01-01",
-    "/mnt/c/gw/elsewhere/library/billing-guide/2024.11_2026-01-01",
-])
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        "C:\\gw\\elsewhere\\library\\billing-guide\\2024.11_2026-01-01",
+        "/mnt/c/gw/elsewhere/library/billing-guide/2024.11_2026-01-01",
+    ],
+)
 def test_sync_keeps_and_heals_versions_indexed_under_another_absolute_path(conn, root, foreign):
     key = f"{DOC}/2024.11_2026-01-01"
     embedder = FakeEmbedder()

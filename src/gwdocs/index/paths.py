@@ -1,5 +1,6 @@
 """Version directory paths as stored in the index: relative to the index directory when possible, so an
 index built on Windows keeps working from WSL (and after the library folder moves with its index)."""
+
 import sqlite3
 from pathlib import Path, PurePosixPath, PureWindowsPath
 

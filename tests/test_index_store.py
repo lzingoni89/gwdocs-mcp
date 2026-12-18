@@ -1,4 +1,5 @@
 """Index, search and retrieval over synthetic version directories with a deterministic fake embedder."""
+
 import hashlib
 import json
 import math
@@ -110,8 +111,16 @@ def write_version(root: Path, doc_id: str, version_id: str, name: str, release: 
     for i, block in enumerate(blocks):
         block["id"] = f"p{block['page']}-{i}"
     manifest = {
-        "doc_id": doc_id, "version_id": version_id, "release": release, "revision": "r1", "document_name": name,
-        "title": name, "source_sha256": "0" * 64, "page_count": 10, "toc": [], "ingested_at": "2026-10-13T00:00:00+00:00",
+        "doc_id": doc_id,
+        "version_id": version_id,
+        "release": release,
+        "revision": "r1",
+        "document_name": name,
+        "title": name,
+        "source_sha256": "0" * 64,
+        "page_count": 10,
+        "toc": [],
+        "ingested_at": "2026-10-13T00:00:00+00:00",
         **extra,
     }
     (version_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -379,9 +388,7 @@ class AliasEmbedder(FakeEmbedder):
 
 
 def vectors_per_chunk(conn) -> dict[str, int]:
-    rows = conn.execute(
-        "SELECT c.text, count(*) FROM chunk_vector_map m JOIN chunks c ON c.id = m.chunk_rowid GROUP BY c.id"
-    ).fetchall()
+    rows = conn.execute("SELECT c.text, count(*) FROM chunk_vector_map m JOIN chunks c ON c.id = m.chunk_rowid GROUP BY c.id").fetchall()
     return {text: n for text, n in rows}
 
 
@@ -401,7 +408,7 @@ def test_short_chunk_has_one_vector_and_long_chunk_has_overlapping_windows(tmp_p
     windows = [text for text in embedder.inputs if text.startswith(header)]
     assert len(windows) == per_chunk[long_text]
     assert all(embedder.count_tokens(text) <= embedder.max_tokens for text in windows)
-    bodies = [text[len(header):].split() for text in windows]
+    bodies = [text[len(header) :].split() for text in windows]
     assert bodies[0][:3] == ["##", "Habitats", "w0"] and bodies[-1][-1] == words[-1]
     assert all(later[0] in earlier for earlier, later in zip(bodies, bodies[1:]))  # consecutive windows overlap
     assert set(long_text.split()) == {word for body in bodies for word in body}  # and cover the whole text
@@ -460,6 +467,7 @@ def test_rebuild_vectors_embeds_windows_too(tmp_path: Path):
 
 # --- index format ----------------------------------------------------------------------------------
 
+
 def downgrade_to_format_1(conn) -> None:
     """Lay an index out as format 1 did: one vector per chunk keyed by the chunk id, no `index_format`."""
     dim = int(conn.execute("SELECT value FROM meta WHERE key = 'embed_dim'").fetchone()[0])
@@ -488,4 +496,3 @@ def test_an_old_format_index_is_refused_with_a_reindex_hint(index, library, tmp_
             attempt()
     assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 2
     conn.close()
-

@@ -1,4 +1,5 @@
 """Spike: compare pymupdf4llm and Docling on probe pages of a Guidewire PDF."""
+
 import sys
 import time
 from collections import Counter

@@ -1,4 +1,5 @@
 """Render Docling picture regions with PyMuPDF and drop page decorations."""
+
 import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
@@ -57,9 +58,7 @@ def render_picture(page: pymupdf.Page, rect: pymupdf.Rect, caption: str) -> Rend
     )
 
 
-def select_images(
-    images: list[RenderedImage], max_pages: int = MAX_DECORATION_PAGES, min_px: int = MIN_SIDE_PX
-) -> tuple[list[RenderedImage], dict[str, int]]:
+def select_images(images: list[RenderedImage], max_pages: int = MAX_DECORATION_PAGES, min_px: int = MIN_SIDE_PX) -> tuple[list[RenderedImage], dict[str, int]]:
     """Keep real images; drop decorations (same key on > max_pages pages) and tiny regions."""
     pages_by_key: dict[str, set[int]] = defaultdict(set)
     for image in images:

@@ -6,6 +6,7 @@ entities, loading DTDs or touching the network; the check is structural (the sch
 typelists or columns a document references exist, nor the widget ids, referenced PCF files, entities or Gosu
 expressions inside PCF attributes.
 """
+
 import codecs
 import hashlib
 import io
@@ -21,8 +22,7 @@ from gwdocs.rules.plugin import RulesError
 ENTITY, TYPELIST, PCF = "entity", "typelist", "pcf"
 METADATA_KINDS = (ENTITY, TYPELIST, PCF)
 METADATA_SCHEMAS = {ENTITY: "datamodel.xsd", TYPELIST: "typelists.xsd", PCF: "pcf.xsd"}
-METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST,
-                       ".pcf": PCF}
+METADATA_EXTENSIONS = {".eti": ENTITY, ".etx": ENTITY, ".eto": ENTITY, ".tti": TYPELIST, ".ttx": TYPELIST, ".tix": TYPELIST, ".pcf": PCF}
 UNEXPANDED_ENTITY = "Entity '{name}' is not expanded: entity references are not resolved"
 LOAD_FAILURE = "Failed to load the document"
 DECLARED_ENTITY = "Entity '{name}' is declared: entity declarations are not accepted"
@@ -228,8 +228,7 @@ def validate_metadata(schemas_dir, content: str | bytes, kind: str, recorded=Non
             return {"schema": name, "valid": False, "errors": [error]}
         references = list(document.iter(etree.Entity))
         if references:
-            errors = [{"line": node.sourceline or node.getparent().sourceline, "column": 0, "message": UNEXPANDED_ENTITY.format(name=node.name)}
-                      for node in references]
+            errors = [{"line": node.sourceline or node.getparent().sourceline, "column": 0, "message": UNEXPANDED_ENTITY.format(name=node.name)} for node in references]
             return {"schema": name, "valid": False, "errors": errors}
         subset = document.getroottree().docinfo.internalDTD
         declared = [entity.name for entity in subset.iterentities()] if subset is not None else []

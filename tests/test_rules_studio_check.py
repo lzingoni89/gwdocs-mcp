@@ -3,6 +3,7 @@
 
 Every rule id, title, message and non-JDK class here is invented: the repository holds no Guidewire data.
 """
+
 import copy
 import json
 from pathlib import Path
@@ -32,35 +33,54 @@ from gwdocs.rules import (
 def rule(rule_id: str, check: str | None, message: str, level: str = "WARNING", classes=(), methods=()) -> dict:
     patterns = {key: list(value) for key, value in (("classes", classes), ("methods", methods)) if value}
     return {
-        "id": rule_id, "short_name": f"Example{rule_id[-3:]}", "title": f"Example rule {rule_id}", "plugin": "Example Inspections",
-        "group": "Example general", "language": "Gosu", "level": level, "enabled_by_default": True,
-        "description": f"Reports example {rule_id}.", "message": message, "messages": {"error": message} if message else {},
-        "standard": None, "applies_to": [], "check": check, "patterns": patterns,
+        "id": rule_id,
+        "short_name": f"Example{rule_id[-3:]}",
+        "title": f"Example rule {rule_id}",
+        "plugin": "Example Inspections",
+        "group": "Example general",
+        "language": "Gosu",
+        "level": level,
+        "enabled_by_default": True,
+        "description": f"Reports example {rule_id}.",
+        "message": message,
+        "messages": {"error": message} if message else {},
+        "standard": None,
+        "applies_to": [],
+        "check": check,
+        "patterns": patterns,
     }
 
 
 RULES = [
     rule("EX-101", "new_date", "Example: #ref ignores the clock #loc", classes=["java.util.Date", "com.example.util.DateHelper"]),
-    rule("EX-102", "where_then_filter", "Example: filtered twice with #ref", "INFO",
-         methods=["haselements", "firstwhere", "first", "where", "wheretypeis", "contains"]),
-    rule("EX-103", "where_count", "Example: compare where(...).{0} with care", "INFO",
-         methods=["where", "whereTypeIs", "count", "size", "length", "Count", "int", "byte"]),
+    rule("EX-102", "where_then_filter", "Example: filtered twice with #ref", "INFO", methods=["haselements", "firstwhere", "first", "where", "wheretypeis", "contains"]),
+    rule("EX-103", "where_count", "Example: compare where(...).{0} with care", "INFO", methods=["where", "whereTypeIs", "count", "size", "length", "Count", "int", "byte"]),
     rule("EX-104", "select_then_filter", "Example: filter before select", methods=["firstwhere", "singlewhere", "where", "wheretypeis"]),
     rule("EX-105", "query_intersect", "Example: #ref is slow", classes=["com.example.db.IQuery"], methods=["intersect"]),
     rule("EX-106", "new_entity_bundle", "Example: avoid new #ref", classes=["com.example.bundle.BundleImpl"], methods=["Example"]),
     rule("EX-107", "explicit_commit", "Example: no explicit #ref here", "INFO", classes=["com.example.tx.Bundle"], methods=["commit"]),
-    rule("EX-108", "big_number", "Example: use a literal suffix instead of {0}", "INFO",
-         classes=["java.math.BigDecimal", "java.math.BigInteger", "java.lang.String"], methods=["bd", "bi", "double"]),
-    rule("EX-109", "big_number_value_of", "Example: use a literal suffix instead of #ref", "INFO",
-         classes=["java.math.BigDecimal", "java.math.BigInteger"], methods=["valueOf"]),
-    rule("EX-110", "driver_manager", "Example call to DriverManager.#ref() #loc",
-         classes=["java.sql.DriverManager"], methods=["ExampleNoiseName", "getconnection"]),
+    rule(
+        "EX-108",
+        "big_number",
+        "Example: use a literal suffix instead of {0}",
+        "INFO",
+        classes=["java.math.BigDecimal", "java.math.BigInteger", "java.lang.String"],
+        methods=["bd", "bi", "double"],
+    ),
+    rule("EX-109", "big_number_value_of", "Example: use a literal suffix instead of #ref", "INFO", classes=["java.math.BigDecimal", "java.math.BigInteger"], methods=["valueOf"]),
+    rule("EX-110", "driver_manager", "Example call to DriverManager.#ref() #loc", classes=["java.sql.DriverManager"], methods=["ExampleNoiseName", "getconnection"]),
     rule("EX-111", None, "Example: not checked"),
 ]
 
 STUDIO = {
-    "language": "studio", "plugin_id": "guidewire-studio", "version": "7.7.7", "imported_at": "2026-01-01T00:00:00Z",
-    "rules": RULES, "reference_rules": [], "internal_api": {}, "settings": {},
+    "language": "studio",
+    "plugin_id": "guidewire-studio",
+    "version": "7.7.7",
+    "imported_at": "2026-01-01T00:00:00Z",
+    "rules": RULES,
+    "reference_rules": [],
+    "internal_api": {},
+    "settings": {},
     "conventions": {"code_style": {}, "live_templates": [], "file_templates": {}, "formatter_samples": {}},
 }
 
@@ -93,6 +113,7 @@ def found(code: str, ruleset: dict = STUDIO) -> list[dict]:
 
 
 # --- the ten checks --------------------------------------------------------------------------------
+
 
 def test_new_date_reports_new_date_without_arguments():
     code = """\
@@ -175,7 +196,7 @@ def test_query_intersect_needs_a_reference_to_the_package_of_a_listed_class():
     assert found("uses com.example.db.*\n" + calls) == expected
     assert found("// a comment\nvar q = com.example.db.Query.make(Foo).intersect(other)\n") == [expected[0]]
     assert found(calls) == []
-    assert found("// uses com.example.db.Query\nvar p = \"com.example.db.\"\n" + calls) == []
+    assert found('// uses com.example.db.Query\nvar p = "com.example.db."\n' + calls) == []
 
 
 def test_new_entity_bundle_reports_new_of_a_listed_class_simple_or_qualified():
@@ -257,6 +278,7 @@ var f = pool.getConnection()
 
 # --- the three style checks ------------------------------------------------------------------------
 
+
 def test_redundant_semicolon_reports_a_semicolon_that_ends_a_line():
     code = """\
 var a = 1;
@@ -274,7 +296,9 @@ var m = \"\"\"text;
 """
     message = "Example rule EX-121"
     assert found(code, only("EX-121")) == [
-        hit("EX-121", 1, ";", message), hit("EX-121", 7, ";", message), hit("EX-121", 8, ";", message),
+        hit("EX-121", 1, ";", message),
+        hit("EX-121", 7, ";", message),
+        hit("EX-121", 8, ";", message),
         hit("EX-121", 9, ";", message),
     ]
 
@@ -295,9 +319,7 @@ if (ready) {
 }
 """
     message = "Example rule EX-121"
-    assert found(code, only("EX-121")) == [
-        hit("EX-121", line, ";", message) for line in (1, 2, 8, 9, 11)
-    ]
+    assert found(code, only("EX-121")) == [hit("EX-121", line, ";", message) for line in (1, 2, 8, 9, 11)]
 
 
 def test_line_length_reports_a_line_longer_than_120_characters_with_its_length():
@@ -306,15 +328,18 @@ def test_line_length_reports_a_line_longer_than_120_characters_with_its_length()
         "y" * 121,
         "var a = 1" + " " * 115,
         "var b = " + "c" * 102 + " // notexyz",
-        "var s = \"" + "s" * 125 + "\"",
+        'var s = "' + "s" * 125 + '"',
         "/* " + "w" * 130 + " */",
         "  " + "z" * 119,
     ]
     assert [len(line) for line in lines] == [120, 121, 124, 121, 135, 136, 121]
     message = "Example rule EX-122"
     assert found("\r\n".join(lines) + "\r\n", only("EX-122")) == [
-        hit("EX-122", 2, "121/120", message), hit("EX-122", 4, "121/120", message), hit("EX-122", 5, "135/120", message),
-        hit("EX-122", 6, "136/120", message), hit("EX-122", 7, "121/120", message),
+        hit("EX-122", 2, "121/120", message),
+        hit("EX-122", 4, "121/120", message),
+        hit("EX-122", 5, "135/120", message),
+        hit("EX-122", 6, "136/120", message),
+        hit("EX-122", 7, "121/120", message),
     ]
 
 
@@ -347,11 +372,17 @@ class Example {
   }
 }
 """
+
     def named(line: int, name: str) -> dict:
         return hit("EX-123", line, name, f"Example: prefix {name} with an underscore")
 
     assert found(code, only("EX-123")) == [
-        named(3, "bad"), named(4, "plain"), named(8, "NAME"), named(10, "later"), named(13, "s"), named(19, "seen"),
+        named(3, "bad"),
+        named(4, "plain"),
+        named(8, "NAME"),
+        named(10, "later"),
+        named(13, "s"),
+        named(19, "seen"),
         named(24, "count"),
     ]
 
@@ -362,6 +393,7 @@ def test_the_style_checks_need_no_patterns_and_are_listed_as_checked():
 
 
 # --- details shared by the checks ------------------------------------------------------------------
+
 
 def test_matches_inside_comments_and_string_literals_are_not_reported():
     code = """\
@@ -384,18 +416,21 @@ def test_findings_are_ordered_by_line_then_rule_id():
     ]
 
 
-@pytest.mark.parametrize(("rule_id", "patterns", "code"), [
-    ("EX-101", {"classes": ["com.example.util.DateHelper"]}, "var a = new Date()\n"),
-    ("EX-102", {"methods": ["first", "haselements"]}, "var a = items.where(\\ x -> x).first()\n"),
-    ("EX-103", {"methods": ["where", "int"]}, "var a = items.where(\\ x -> x).Count == 0\n"),
-    ("EX-104", {"methods": ["first"]}, "var a = q.select().where(\\ x -> x)\n"),
-    ("EX-105", {"methods": ["intersect"]}, "uses com.example.db.Query\nvar a = q.intersect(o)\n"),
-    ("EX-106", {"methods": ["Example"]}, "var a = new BundleImpl()\n"),
-    ("EX-107", {"classes": ["com.example.tx.Bundle"]}, "runWithNewBundle(\\ b -> b.commit())\n"),
-    ("EX-108", {"classes": ["java.lang.String"]}, "var a = new BigDecimal(1)\n"),
-    ("EX-109", {"classes": ["java.math.BigDecimal"]}, "var a = BigDecimal.valueOf(1)\n"),
-    ("EX-110", {"classes": ["java.sql.DriverManager"], "methods": ["ExampleNoiseName"]}, "var a = DriverManager.getConnection(u)\n"),
-])
+@pytest.mark.parametrize(
+    ("rule_id", "patterns", "code"),
+    [
+        ("EX-101", {"classes": ["com.example.util.DateHelper"]}, "var a = new Date()\n"),
+        ("EX-102", {"methods": ["first", "haselements"]}, "var a = items.where(\\ x -> x).first()\n"),
+        ("EX-103", {"methods": ["where", "int"]}, "var a = items.where(\\ x -> x).Count == 0\n"),
+        ("EX-104", {"methods": ["first"]}, "var a = q.select().where(\\ x -> x)\n"),
+        ("EX-105", {"methods": ["intersect"]}, "uses com.example.db.Query\nvar a = q.intersect(o)\n"),
+        ("EX-106", {"methods": ["Example"]}, "var a = new BundleImpl()\n"),
+        ("EX-107", {"classes": ["com.example.tx.Bundle"]}, "runWithNewBundle(\\ b -> b.commit())\n"),
+        ("EX-108", {"classes": ["java.lang.String"]}, "var a = new BigDecimal(1)\n"),
+        ("EX-109", {"classes": ["java.math.BigDecimal"]}, "var a = BigDecimal.valueOf(1)\n"),
+        ("EX-110", {"classes": ["java.sql.DriverManager"], "methods": ["ExampleNoiseName"]}, "var a = DriverManager.getConnection(u)\n"),
+    ],
+)
 def test_a_rule_whose_needed_names_are_missing_is_not_checked(rule_id, patterns, code):
     assert studio_rule_checked(by_id(rule_id)) is True
     assert len(found(code, only(rule_id))) == 1
@@ -415,13 +450,20 @@ def test_studio_summary_lists_every_inspection_with_whether_it_is_checked():
     assert (summary["version"], summary["imported_at"]) == ("7.7.7", "2026-01-01T00:00:00Z")
     assert [item["id"] for item in summary["rules"]] == [item["id"] for item in RULES]
     assert summary["rules"][0] == {
-        "id": "EX-101", "title": "Example rule EX-101", "group": "Example general", "language": "Gosu", "level": "WARNING",
-        "enabled_by_default": True, "description": "Reports example EX-101.", "checked": True,
+        "id": "EX-101",
+        "title": "Example rule EX-101",
+        "group": "Example general",
+        "language": "Gosu",
+        "level": "WARNING",
+        "enabled_by_default": True,
+        "description": "Reports example EX-101.",
+        "checked": True,
     }
     assert [item["checked"] for item in summary["rules"]] == [True] * 10 + [False]
 
 
 # --- merge with the Cloud Assurance ruleset --------------------------------------------------------
+
 
 @pytest.fixture(scope="module")
 def assurance(tmp_path_factory) -> dict:
@@ -436,7 +478,9 @@ JDBC = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "mess
 def test_gosu_merges_the_findings_of_both_rulesets_by_line_then_rule_id(assurance):
     result = check_all(assurance, STUDIO, GOSU, "gosu")
     assert result == {
-        "ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}",
+        "ruleset_version": "9.9.9",
+        "studio_version": "7.7.7",
+        "limits": f"{LIMITS} {STUDIO_LIMITS}",
         "findings": [
             {**JDBC, "line": 1, "match": "com.example.jdbc.Driver"},
             hit("EX-101", 3, "new Date()", "Example: Date ignores the clock"),
@@ -449,7 +493,9 @@ def test_gosu_merges_the_findings_of_both_rulesets_by_line_then_rule_id(assuranc
 
 def test_gosu_with_only_one_ruleset_runs_only_its_checks(assurance):
     assert check_all(None, STUDIO, GOSU, "gosu") == {
-        "ruleset_version": None, "studio_version": "7.7.7", "limits": STUDIO_LIMITS,
+        "ruleset_version": None,
+        "studio_version": "7.7.7",
+        "limits": STUDIO_LIMITS,
         "findings": [
             hit("EX-101", 3, "new Date()", "Example: Date ignores the clock"),
             hit("EX-110", 4, "DriverManager.getConnection(", "Example call to DriverManager.getConnection()"),
@@ -468,7 +514,7 @@ def test_java_never_runs_the_studio_checks_and_needs_the_cloud_assurance_ruleset
 
 
 def test_the_style_checks_leave_the_other_findings_and_java_unchanged(assurance):
-    clean = "uses com.example.db.Query\n// var a = 1;\nvar s = \"x;\"\nvar q = Query.make(Foo).intersect(other)\n"
+    clean = 'uses com.example.db.Query\n// var a = 1;\nvar s = "x;"\nvar q = Query.make(Foo).intersect(other)\n'
     for code in (GOSU, clean):
         assert check_all(assurance, STYLED, code, "gosu") == check_all(assurance, STUDIO, code, "gosu")
     assert check_all(assurance, STYLED, GOSU, "gosu")["findings"] == [
@@ -489,17 +535,28 @@ def test_style_false_leaves_out_only_the_three_style_checks(assurance):
     jdbc = {**JDBC, "line": 1, "match": "com.example.jdbc.Driver"}
     new_date = hit("EX-101", 4, "new Date()", "Example: Date ignores the clock")
     assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu") == {
-        "ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}",
+        "ruleset_version": "9.9.9",
+        "studio_version": "7.7.7",
+        "limits": f"{LIMITS} {STUDIO_LIMITS}",
         "findings": [
-            jdbc, new_date, hit("EX-121", 4, ";", "Example rule EX-121"),
-            hit("EX-123", 4, "count", "Example: prefix count with an underscore"), hit("EX-122", 5, "131/120", "Example rule EX-122"),
+            jdbc,
+            new_date,
+            hit("EX-121", 4, ";", "Example rule EX-121"),
+            hit("EX-123", 4, "count", "Example: prefix count with an underscore"),
+            hit("EX-122", 5, "131/120", "Example rule EX-122"),
         ],
     }
     assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu", style=False) == {
-        "ruleset_version": "9.9.9", "studio_version": "7.7.7", "limits": f"{LIMITS} {STUDIO_LIMITS}", "findings": [jdbc, new_date],
+        "ruleset_version": "9.9.9",
+        "studio_version": "7.7.7",
+        "limits": f"{LIMITS} {STUDIO_LIMITS}",
+        "findings": [jdbc, new_date],
     }
     assert check_all(None, STYLED, STYLE_SAMPLE, "gosu", style=False) == {
-        "ruleset_version": None, "studio_version": "7.7.7", "limits": STUDIO_LIMITS, "findings": [new_date],
+        "ruleset_version": None,
+        "studio_version": "7.7.7",
+        "limits": STUDIO_LIMITS,
+        "findings": [new_date],
     }
     assert check_all(assurance, STYLED, STYLE_SAMPLE, "gosu", style=True) == check_all(assurance, STYLED, STYLE_SAMPLE, "gosu")
     assert studio_findings(STYLED, STYLE_SAMPLE, style=False) == studio_findings(STUDIO, STYLE_SAMPLE) == [new_date]
@@ -519,8 +576,15 @@ def test_studio_summary_marks_only_the_style_checks_with_style():
     rules = studio_summary(STYLED)["rules"]
     assert [item["id"] for item in rules if "style" in item] == ["EX-121", "EX-122", "EX-123"]
     assert rules[-3] == {
-        "id": "EX-121", "title": "Example rule EX-121", "group": "Example general", "language": "Gosu", "level": "WARNING",
-        "enabled_by_default": True, "description": "Reports example EX-121.", "checked": True, "style": True,
+        "id": "EX-121",
+        "title": "Example rule EX-121",
+        "group": "Example general",
+        "language": "Gosu",
+        "level": "WARNING",
+        "enabled_by_default": True,
+        "description": "Reports example EX-121.",
+        "checked": True,
+        "style": True,
     }
     assert all(item["style"] is True for item in rules[-3:])
     assert rules[0] == studio_summary(STUDIO)["rules"][0] and "style" not in rules[0]
@@ -536,6 +600,7 @@ def test_gosu_without_either_ruleset_names_both_imports():
 
 
 # --- command line ----------------------------------------------------------------------------------
+
 
 @pytest.fixture
 def library(tmp_path, monkeypatch) -> Path:
@@ -568,9 +633,14 @@ def test_rules_check_on_gosu_with_only_the_studio_ruleset(library, tmp_path, cap
     assert run(capsys, "rules", "check", str(path)) == (1, f"{path}:3  WARNING  XT-026  Use the example date utility\n", "")
     code, out, err = run(capsys, "rules", "check", str(path), "--json")
     assert (code, err) == (1, "")
-    assert json.loads(out) == {"ruleset_version": None, "studio_version": "7.7.7", "limits": STUDIO_LIMITS, "findings": [
-        {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 3, "match": "new Date()", "message": "Use the example date utility"},
-    ]}
+    assert json.loads(out) == {
+        "ruleset_version": None,
+        "studio_version": "7.7.7",
+        "limits": STUDIO_LIMITS,
+        "findings": [
+            {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 3, "match": "new Date()", "message": "Use the example date utility"},
+        ],
+    }
     clean = source(tmp_path / "src", "Clean.gs", "var d = new Date(1)\n")
     assert run(capsys, "rules", "check", str(clean)) == (0, "no findings\n", "")
 
@@ -597,10 +667,7 @@ def test_rules_check_on_gosu_merges_both_rulesets(library, tmp_path, capsys):
     import_studio(studio_dir(tmp_path / "app"), library)
     path = source(tmp_path / "src", "Sample.gs", SAMPLE)
 
-    assert run(capsys, "rules", "check", str(path)) == (1, (
-        f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n"
-        f"{path}:3  WARNING  XT-026  Use the example date utility\n"
-    ), "")
+    assert run(capsys, "rules", "check", str(path)) == (1, (f"{path}:1  ERROR  JPD-001  JDBC is not allowed\n{path}:3  WARNING  XT-026  Use the example date utility\n"), "")
 
 
 def test_rules_check_on_java_is_unchanged_by_a_studio_ruleset(library, tmp_path, capsys):
@@ -639,15 +706,13 @@ def test_rules_check_help_describes_no_style(capsys):
         cli.main(["rules", "check", "--help"])
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
-    assert ("--no-style leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, "
-            "XT-019 private field name), which are on by default") in out
+    assert ("--no-style leave out the Guidewire Studio style checks (XT-009 redundant semicolon, XT-005 line length, XT-019 private field name), which are on by default") in out
 
 
 STYLED_GOSU = "var d = new Date();\nvar e = 1;\n"
 SEMICOLON = "INFO  XT-009  Example semicolon"
 NEW_DATE_LINE = "WARNING  XT-026  Use the example date utility"
-NEW_DATE_FINDING = {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 1, "match": "new Date()",
-                    "message": "Use the example date utility"}
+NEW_DATE_FINDING = {"rule_id": "XT-026", "standard": None, "level": "WARNING", "line": 1, "match": "new Date()", "message": "Use the example date utility"}
 
 
 def semicolon_finding(line: int) -> dict:
@@ -662,12 +727,10 @@ def test_rules_check_no_style_leaves_out_the_style_findings(library, tmp_path, c
     import_studio(studio_dir(tmp_path / "app"), library)
     path = source(tmp_path / "src", "Styled.gs", STYLED_GOSU)
 
-    assert run(capsys, "rules", "check", str(path)) == (
-        1, f"{path}:1  {SEMICOLON}\n{path}:1  {NEW_DATE_LINE}\n{path}:2  {SEMICOLON}\n", "")
+    assert run(capsys, "rules", "check", str(path)) == (1, f"{path}:1  {SEMICOLON}\n{path}:1  {NEW_DATE_LINE}\n{path}:2  {SEMICOLON}\n", "")
     assert run(capsys, "rules", "check", str(path), "--no-style") == (1, f"{path}:1  {NEW_DATE_LINE}\n", "")
     result = {"ruleset_version": None, "studio_version": "7.7.7", "findings": [], "limits": STUDIO_LIMITS}
-    assert run(capsys, "rules", "check", str(path), "--json") == (
-        1, as_json({**result, "findings": [semicolon_finding(1), NEW_DATE_FINDING, semicolon_finding(2)]}), "")
+    assert run(capsys, "rules", "check", str(path), "--json") == (1, as_json({**result, "findings": [semicolon_finding(1), NEW_DATE_FINDING, semicolon_finding(2)]}), "")
     assert run(capsys, "rules", "check", str(path), "--json", "--no-style") == (1, as_json({**result, "findings": [NEW_DATE_FINDING]}), "")
 
 
@@ -689,17 +752,24 @@ def test_rules_check_default_output_is_unchanged_and_java_ignores_no_style(libra
     gosu = source(tmp_path / "src", "Styled.gs", "uses com.example.jdbc.Driver\n" + STYLED_GOSU)
     java = source(tmp_path / "src", "Repo.java", "import com.example.jdbc.Driver;\n\nclass Repo {\n    private int count = 1;\n}\n")
 
-    assert run(capsys, "rules", "check", str(gosu)) == (1, (
-        f"{gosu}:1  ERROR  JPD-001  JDBC is not allowed\n"
-        f"{gosu}:2  {SEMICOLON}\n{gosu}:2  {NEW_DATE_LINE}\n{gosu}:3  {SEMICOLON}\n"
-    ), "")
-    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver",
-            "message": "JDBC is not allowed"}
-    assert run(capsys, "rules", "check", str(gosu), "--json") == (1, as_json({
-        "ruleset_version": "9.9.9", "studio_version": "7.7.7",
-        "findings": [jdbc, semicolon_finding(2), {**NEW_DATE_FINDING, "line": 2}, semicolon_finding(3)],
-        "limits": f"{LIMITS} {STUDIO_LIMITS}",
-    }), "")
+    assert run(capsys, "rules", "check", str(gosu)) == (
+        1,
+        (f"{gosu}:1  ERROR  JPD-001  JDBC is not allowed\n{gosu}:2  {SEMICOLON}\n{gosu}:2  {NEW_DATE_LINE}\n{gosu}:3  {SEMICOLON}\n"),
+        "",
+    )
+    jdbc = {"rule_id": "JPD-001", "standard": "IS-EXM-0001", "level": "ERROR", "line": 1, "match": "com.example.jdbc.Driver", "message": "JDBC is not allowed"}
+    assert run(capsys, "rules", "check", str(gosu), "--json") == (
+        1,
+        as_json(
+            {
+                "ruleset_version": "9.9.9",
+                "studio_version": "7.7.7",
+                "findings": [jdbc, semicolon_finding(2), {**NEW_DATE_FINDING, "line": 2}, semicolon_finding(3)],
+                "limits": f"{LIMITS} {STUDIO_LIMITS}",
+            }
+        ),
+        "",
+    )
 
     java_text = (1, f"{java}:1  ERROR  JPD-001  JDBC is not allowed\n", "")
     assert run(capsys, "rules", "check", str(java)) == run(capsys, "rules", "check", str(java), "--no-style") == java_text
@@ -731,7 +801,8 @@ def keys(text: str, **options) -> list[str]:
 
 def test_lookup_gosu_error_returns_the_version_text_matches_and_truncated():
     assert lookup_gosu_error(ERRORS, "EX_CODE_7") == {
-        "version": "7.7.7", "text": "EX_CODE_7",
+        "version": "7.7.7",
+        "text": "EX_CODE_7",
         "matches": [{"key": "EX_CODE_7", "message": "Example code seven"}, {"key": "EX_PREFIXED", "message": "ex_code{0}"}],
         "truncated": False,
     }

@@ -1,4 +1,5 @@
 """Pure unit tests for the ingestion pipeline; none of these need the sample PDF."""
+
 from gwdocs.ingest.code import Span, detect_language, rebuild_code_text
 from gwdocs.ingest.images import RenderedImage, select_images
 from gwdocs.ingest.metadata import build_toc, parse_cover_text, parse_revision_date, slugify
@@ -51,16 +52,18 @@ def test_normalize_title():
 
 
 def _toc():
-    return build_toc([
-        [1, "Overview", 11],
-        [2, "Architecture", 13],
-        [3, "Technologies", 13],
-        [2, "Patterns", 14],
-        [2, "Guidelines", 17],
-        [3, "Java guidelines", 17],
-        [3, "Testing guidelines", 22],
-        [1, "Get started", 25],
-    ])
+    return build_toc(
+        [
+            [1, "Overview", 11],
+            [2, "Architecture", 13],
+            [3, "Technologies", 13],
+            [2, "Patterns", 14],
+            [2, "Guidelines", 17],
+            [3, "Java guidelines", 17],
+            [3, "Testing guidelines", 22],
+            [1, "Get started", 25],
+        ]
+    )
 
 
 def test_section_tracker_matches_resyncs_and_nests_unknown_headings():
@@ -95,22 +98,15 @@ def _span(x, y, text, cw=5.0):
 def test_rebuild_code_text_restores_lines_and_indentation():
     spans = [
         _span(100, 700, "public void configure() {"),
-        _span(110, 711, "from(\"file:src/data?noop=true\")"),
-        _span(130, 722, ".routeId(\"example route\")"),
+        _span(110, 711, 'from("file:src/data?noop=true")'),
+        _span(130, 722, '.routeId("example route")'),
         # Blank line in the PDF shows up as a double line gap.
         _span(100, 744, "}"),
         # Two spans on the same baseline separated by spaces.
         _span(100, 755, "int"),
         _span(120, 755.4, "x;"),
     ]
-    assert rebuild_code_text(spans) == (
-        "public void configure() {\n"
-        "  from(\"file:src/data?noop=true\")\n"
-        "      .routeId(\"example route\")\n"
-        "\n"
-        "}\n"
-        "int x;"
-    )
+    assert rebuild_code_text(spans) == ('public void configure() {\n  from("file:src/data?noop=true")\n      .routeId("example route")\n\n}\nint x;')
 
 
 def test_rebuild_code_text_handles_leading_spaces_in_span():
@@ -234,18 +230,20 @@ def test_write_version_retries_a_swap_blocked_for_a_moment(tmp_path, monkeypatch
 
 
 def _release_toc():
-    return build_toc([
-        [1, "Release notes", 340],
-        [2, "Las Leñas: 2024.11.0", 345],
-        [3, "What's new", 345],
-        [3, "Improvements and resolved issues", 346],
-        [2, "Kufri: 2024.7.2", 346],
-        [2, "Kufri: 2024.7.1", 346],
-        [2, "Kufri: 2024.7.0", 346],
-        [3, "What's new", 346],
-        [3, "Improvements and resolved issues", 347],
-        [3, "Known issues", 347],
-    ])
+    return build_toc(
+        [
+            [1, "Release notes", 340],
+            [2, "Las Leñas: 2024.11.0", 345],
+            [3, "What's new", 345],
+            [3, "Improvements and resolved issues", 346],
+            [2, "Kufri: 2024.7.2", 346],
+            [2, "Kufri: 2024.7.1", 346],
+            [2, "Kufri: 2024.7.0", 346],
+            [3, "What's new", 346],
+            [3, "Improvements and resolved issues", 347],
+            [3, "Known issues", 347],
+        ]
+    )
 
 
 def test_section_tracker_exact_match_does_not_jump_to_a_later_page_or_branch():
@@ -265,12 +263,16 @@ def test_section_tracker_exact_match_does_not_jump_to_a_later_page_or_branch():
 
 
 def test_section_tracker_weak_match_on_next_entry_with_two_shared_words():
-    t = SectionTracker(build_toc([
-        [1, "Implement apps", 50],
-        [2, "Add third-party libraries", 52],
-        [2, "API access and authorization", 53],
-        [2, "Define REST route parameters", 53],
-    ]))
+    t = SectionTracker(
+        build_toc(
+            [
+                [1, "Implement apps", 50],
+                [2, "Add third-party libraries", 52],
+                [2, "API access and authorization", 53],
+                [2, "Define REST route parameters", 53],
+            ]
+        )
+    )
     t.heading("Add third-party libraries to Integration Gateway apps", 52)
     t.block(53)
     assert t.heading("Configure API access for Integration Gateway apps", 53) == ["Implement apps", "API access and authorization"]
@@ -279,12 +281,14 @@ def test_section_tracker_weak_match_on_next_entry_with_two_shared_words():
 
 
 def _properties_toc():
-    return build_toc([
-        [2, "Camel route properties", 110],
-        [3, "App property in code", 116],
-        [3, "Property source precedence", 117],
-        [2, "Dynamic route properties", 118],
-    ])
+    return build_toc(
+        [
+            [2, "Camel route properties", 110],
+            [3, "App property in code", 116],
+            [3, "Property source precedence", 117],
+            [2, "Dynamic route properties", 118],
+        ]
+    )
 
 
 def test_section_tracker_one_shared_word_is_not_enough():
@@ -300,11 +304,15 @@ def test_section_tracker_one_shared_word_is_not_enough():
 
 
 def test_section_tracker_weak_match_yields_to_a_later_heading_on_the_page():
-    t = SectionTracker(build_toc([
-        [2, "Integration tests", 304],
-        [3, "Run integration tests in TeamCity", 305],
-        [3, "Tutorial: Integration test", 305],
-    ]))
+    t = SectionTracker(
+        build_toc(
+            [
+                [2, "Integration tests", 304],
+                [3, "Run integration tests in TeamCity", 305],
+                [3, "Tutorial: Integration test", 305],
+            ]
+        )
+    )
     t.block(305)
     later = ["Run integration tests in TeamCity", "Tutorial: Write an integration test for Integration Gateway app"]
     assert t.heading("Test a standalone integration app", 305, later)[-1] == "Test a standalone integration app"
@@ -324,10 +332,10 @@ def _code_block(page, lines, x0=100.0, y0=600.0, lang="java", cw=4.0):
 def test_join_code_keeps_relative_indentation():
     from gwdocs.ingest.code import CodeLayout, join_code
 
-    first = CodeLayout(".param()\n    .name(\"a\")", 100.0, 4.0)
+    first = CodeLayout('.param()\n    .name("a")', 100.0, 4.0)
     second = CodeLayout(".endParam()\n.code(200)", 116.0, 4.0)
     joined = join_code(first, second)
-    assert joined.text == ".param()\n    .name(\"a\")\n    .endParam()\n    .code(200)"
+    assert joined.text == '.param()\n    .name("a")\n    .endParam()\n    .code(200)'
     assert joined.x0 == 100.0
     # A continuation further left than the first part indents the first part instead.
     joined = join_code(CodeLayout("  b\n}", 108.0, 4.0), CodeLayout("}", 100.0, 4.0))
@@ -458,7 +466,6 @@ def test_quality_report_on_synthetic_version(tmp_path):
     assert report["tables"] == {"total": 1, "empty_cells": 1}
     assert report["code_like_paragraphs"] == 1
     assert "header_leaks" not in report
-
 
 
 def test_import_time_survives_a_reingest_of_the_same_pdf():

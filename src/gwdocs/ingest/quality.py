@@ -1,4 +1,5 @@
 """Quality report for one ingested document version (counts only, no document content)."""
+
 import json
 import re
 import sys
@@ -27,11 +28,7 @@ def quality_report(version_dir) -> dict:
     title = manifest.get("title", "").strip()
 
     codes = [b for b in blocks if b["kind"] == "code"]
-    continuations = sum(
-        1
-        for a, b in zip(blocks, blocks[1:])
-        if a["kind"] == b["kind"] == "code" and b["page"] == a.get("page_end", a["page"]) + 1
-    )
+    continuations = sum(1 for a, b in zip(blocks, blocks[1:]) if a["kind"] == b["kind"] == "code" and b["page"] == a.get("page_end", a["page"]) + 1)
     tables = [b for b in blocks if b["kind"] == "table"]
     paragraphs = [b for b in blocks if b["kind"] == "paragraph"]
     return {

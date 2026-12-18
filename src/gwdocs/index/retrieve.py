@@ -1,4 +1,5 @@
 """Read back indexed content: sections, pages, documents and image files."""
+
 import json
 import sqlite3
 from pathlib import Path, PureWindowsPath
@@ -32,8 +33,7 @@ def _section_summary(row: sqlite3.Row) -> dict:
 def get_section(conn: sqlite3.Connection, section_id: str, include_subsections: bool = True) -> dict:
     """Markdown of a section rebuilt from its blocks, optionally with all nested subsections."""
     row = conn.execute(
-        "SELECT s.*, d.doc_id, d.document_name, d.release FROM sections s"
-        " JOIN documents d ON d.version_key = s.version_key WHERE s.section_id = ?",
+        "SELECT s.*, d.doc_id, d.document_name, d.release FROM sections s JOIN documents d ON d.version_key = s.version_key WHERE s.section_id = ?",
         (section_id,),
     ).fetchone()
     if row is None:
@@ -43,9 +43,7 @@ def get_section(conn: sqlite3.Connection, section_id: str, include_subsections: 
     descendants = [s for s in others if (p := json.loads(s["path"]))[: len(path)] == path and len(p) > len(path)]
     # Children are the nearest indexed descendants; partial ingests can leave gaps in the tree.
     paths = [json.loads(s["path"]) for s in descendants]
-    children = [
-        s for s, p in zip(descendants, paths) if not any(len(q) < len(p) and p[: len(q)] == q for q in paths)
-    ]
+    children = [s for s, p in zip(descendants, paths) if not any(len(q) < len(p) and p[: len(q)] == q for q in paths)]
     # The parent is the nearest indexed ancestor, so callers can widen a narrow hit.
     ancestors = [s for s in others if (p := json.loads(s["path"])) == path[: len(p)] and len(p) < len(path)]
     parent = max(ancestors, key=lambda s: len(json.loads(s["path"])), default=None)
@@ -78,8 +76,7 @@ def get_page(conn: sqlite3.Connection, version_key: str, page: int) -> dict:
     if doc is None:
         raise KeyError(f"unknown document version: {version_key}")
     rows = conn.execute(
-        "SELECT b.text, b.section_id, s.path FROM blocks b JOIN sections s ON s.section_id = b.section_id"
-        " WHERE b.version_key = ? AND b.page = ? ORDER BY b.ord",
+        "SELECT b.text, b.section_id, s.path FROM blocks b JOIN sections s ON s.section_id = b.section_id WHERE b.version_key = ? AND b.page = ? ORDER BY b.ord",
         (version_key, page),
     ).fetchall()
     parts, sections, current = [], [], None

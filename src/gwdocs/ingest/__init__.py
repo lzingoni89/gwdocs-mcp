@@ -3,6 +3,7 @@
 `ingest_pdf` is resolved lazily because the pipeline imports Docling, which takes seconds to load;
 light modules (`version`, `quality`) stay importable without it.
 """
+
 from gwdocs.ingest.version import PIPELINE_VERSION
 
 __all__ = ["PIPELINE_VERSION", "ingest_pdf"]

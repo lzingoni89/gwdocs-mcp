@@ -1,6 +1,7 @@
 """Ranking regression over the real library: every query in `<library>/eval_queries.json` must keep finding
 its expected section or text at rank 1 (or at the case's `max_rank`). The queries quote licensed content, so
 the file is never committed and the test skips without it or without a built index."""
+
 import json
 from contextlib import closing
 

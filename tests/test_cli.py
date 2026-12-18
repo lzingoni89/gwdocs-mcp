@@ -1,4 +1,5 @@
 """`gwdocs` command line over a temporary library and index, with a fake embedder and a fake converter."""
+
 import hashlib
 import io
 import json
@@ -58,11 +59,20 @@ def converter(monkeypatch) -> list[Path]:
         for i, block in enumerate(blocks):
             block["id"] = f"p1-{i}"
         manifest = {
-            "doc_id": doc_id, "version_id": version_dir.name, "release": release, "revision": "2026-01-01",
-            "document_name": "Billing Guide", "title": "Billing Guide", "source_sha256": hashlib.sha256(source).hexdigest(),
-            "page_count": 1, "pages_converted": pages or [1], "toc": [], "pipeline_version": cli.pipeline_version(),
+            "doc_id": doc_id,
+            "version_id": version_dir.name,
+            "release": release,
+            "revision": "2026-01-01",
+            "document_name": "Billing Guide",
+            "title": "Billing Guide",
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "page_count": 1,
+            "pages_converted": pages or [1],
+            "toc": [],
+            "pipeline_version": cli.pipeline_version(),
             "products": normalize_products(previous.get("products") if products is None else products),
-            "counts": {"blocks": len(blocks), "images_kept": 0}, "ingested_at": "2026-10-13T00:00:00+00:00",
+            "counts": {"blocks": len(blocks), "images_kept": 0},
+            "ingested_at": "2026-10-13T00:00:00+00:00",
         }
         (version_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         (version_dir / "blocks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in blocks), encoding="utf-8")
@@ -86,6 +96,7 @@ def listed(capsys) -> dict[str, dict]:
 
 # --- ingest --------------------------------------------------------------------------------------
 
+
 def test_ingest_folder_indexes_each_pdf_and_tags_products(library, converter, tmp_path, capsys):
     pdfs = tmp_path / "pdfs"
     fake_pdf(pdfs, DOC, "2024.11")
@@ -96,9 +107,7 @@ def test_ingest_folder_indexes_each_pdf_and_tags_products(library, converter, tm
     assert f"{DOC}/2024.11_2026-01-01  indexed  blocks=2 images=0" in out
     assert f"{DOC}/2025.03_2026-01-01  indexed" in out and "other-doc" not in out  # not recursive
     docs = listed(capsys)
-    assert {k: d["status"] for k, d in docs.items()} == {
-        f"{DOC}/2025.03_2026-01-01": "current", f"{DOC}/2024.11_2026-01-01": "superseded"
-    }
+    assert {k: d["status"] for k, d in docs.items()} == {f"{DOC}/2025.03_2026-01-01": "current", f"{DOC}/2024.11_2026-01-01": "superseded"}
     assert docs[f"{DOC}/2025.03_2026-01-01"]["products"] == ["PolicyCenter"]
 
     code, out, _ = run(capsys, "ingest", str(pdfs), "--recursive")
@@ -193,6 +202,7 @@ def test_ingest_real_pdf_pages_without_index(sample_pdf, library, capsys):
 
 # --- index maintenance -----------------------------------------------------------------------------
 
+
 def test_sync_reindex_and_rebuild_vectors(library, capsys, monkeypatch):
     make_version(library, "2024.11")
     make_version(library, "2025.03")
@@ -241,6 +251,7 @@ def test_list_prints_a_table(library, capsys):
 
 
 # --- reading -------------------------------------------------------------------------------------
+
 
 def test_search_prints_ranked_hits_and_json(library, capsys):
     make_version(library, "2024.11", text="Invoices are grouped into billing plans. " + "Filler text. " * 40)
@@ -368,6 +379,7 @@ def test_stale_and_reingest_stale(library, converter, tmp_path, capsys):
 
 
 # --- startup ---------------------------------------------------------------------------------------
+
 
 def test_pipeline_version_is_the_ingest_constant():
     from gwdocs.ingest import PIPELINE_VERSION

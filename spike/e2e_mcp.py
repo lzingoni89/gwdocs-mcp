@@ -1,4 +1,5 @@
 """End-to-end over stdio against the real library: search -> section -> toc -> image. Prints shapes, not content."""
+
 import asyncio
 import json
 import os

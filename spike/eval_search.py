@@ -4,6 +4,7 @@ Usage: python spike/eval_search.py <queries.json> [k]
 queries.json: [{"query": "...", "expect": "substring of section path or chunk text", "release": optional}]
 Prints one line per query (rank found or MISS) plus hit@1 / hit@K; never prints chunk text.
 """
+
 import json
 import sys
 import time
@@ -22,8 +23,7 @@ with closing(open_index(index_path())) as conn:
         start = time.time()
         hits = search(conn, case["query"], embedder, release=case.get("release"), limit=10)
         needle = case["expect"].casefold()
-        rank = next((i + 1 for i, h in enumerate(hits)
-                     if needle in " > ".join(h.section_path).casefold() or needle in h.text.casefold()), None)
+        rank = next((i + 1 for i, h in enumerate(hits) if needle in " > ".join(h.section_path).casefold() or needle in h.text.casefold()), None)
         hit1 += rank == 1
         hitk += rank is not None and rank <= k
         top = " > ".join(hits[0].section_path[-2:]) if hits else "-"

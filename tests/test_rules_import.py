@@ -2,6 +2,7 @@
 
 Every name, message and description here is invented: the repository holds no Guidewire rule data.
 """
+
 import hashlib
 import io
 import json
@@ -34,18 +35,40 @@ INSPECTIONS = [
 CLASS_STRINGS = {
     "api/service/util/JDBCUsageValidator": ["com.example.jdbc.Driver", "com.example.sql.", "Direct database access is not allowed", "com.example.jdbc.Connection"],
     "api/service/util/FileSystemUsageValidator": [
-        "com.example.io.Disk", "file", "com.example.io.Store", r"^(remove|rename)\w*$", "gw.example.util.Files", r"(?:copy|move)\w*", "stream",
-        "com.example.io.Channel", r"open(Read|Write)\w*", "com.example.io.Pipe", "mkdir", "File access is checked",
+        "com.example.io.Disk",
+        "file",
+        "com.example.io.Store",
+        r"^(remove|rename)\w*$",
+        "gw.example.util.Files",
+        r"(?:copy|move)\w*",
+        "stream",
+        "com.example.io.Channel",
+        r"open(Read|Write)\w*",
+        "com.example.io.Pipe",
+        "mkdir",
+        "File access is checked",
     ],
     "api/service/util/KeyStoreUsageValidator": ["com.example.security.Vault", "com.example.keys."],
     "api/service/util/LocalEnvGuardValidator": [
-        r"isLocalEnv\(\)", "||", r"!isLocalEnv\(\)", r"(isLocalHost|isLocalDev)\(\)", r"notLocal\w+", "guard", r"isProd\w*",
+        r"isLocalEnv\(\)",
+        "||",
+        r"!isLocalEnv\(\)",
+        r"(isLocalHost|isLocalDev)\(\)",
+        r"notLocal\w+",
+        "guard",
+        r"isProd\w*",
     ],
     "inspections/language/JavaMultithreadingInspection": ["com.example.thread.Worker", "com.example.thread.Task", "threads"],
     "inspections/language/JavaMultithreadingVisitor": ["parallel()", "jpd004.error", "Parallel streams are not allowed"],
     "inspections/language/JavaGwLoggerInspection": [
-        "gw.example.logging.ExampleLogger", "com.guidewire.connect.example.ExampleGeneralLogger", "com.guidewire.example.OtherLogger",
-        "org.example.log.Logger", "System.out.print", "printStackTrace", "jpd005.error", "Use an approved logger",
+        "gw.example.logging.ExampleLogger",
+        "com.guidewire.connect.example.ExampleGeneralLogger",
+        "com.guidewire.example.OtherLogger",
+        "org.example.log.Logger",
+        "System.out.print",
+        "printStackTrace",
+        "jpd005.error",
+        "Use an approved logger",
     ],
     "inspections/disallowed/JavaCryptographyUsageVisitor": ['("crypto:encrypt', "cpd090.fix.with.WARN", ".pgp(", "Encryption must use the platform"],
 }
@@ -190,8 +213,17 @@ def plugin_jar(omit: tuple[str, ...] = (), with_plugin_xml: bool = True, name_va
     return buffer.getvalue()
 
 
-def plugin_zip(folder: Path, version: str = VERSION, *, omit: tuple[str, ...] = (), with_plugin_xml: bool = True,
-               with_jar: bool = True, extra: dict[str, bytes] | None = None, marker: str = "", name_value: str = NAME_VALUE) -> Path:
+def plugin_zip(
+    folder: Path,
+    version: str = VERSION,
+    *,
+    omit: tuple[str, ...] = (),
+    with_plugin_xml: bool = True,
+    with_jar: bool = True,
+    extra: dict[str, bytes] | None = None,
+    marker: str = "",
+    name_value: str = NAME_VALUE,
+) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"CloudAssurancesPlugin-Java-{version}{marker}.zip"
     with zipfile.ZipFile(path, "w") as archive:
@@ -326,36 +358,91 @@ def expected_rules() -> list[dict]:
         name = short_name(impl)
         description = JDBC_TEXT if name == "ExampleJdbcUsage" else f"Example description for {name}."
         return {
-            "id": rule_id, "short_name": name, "title": title, "message": message,
-            "messages": {"error": message} if messages is None else messages, "standard": standard, "level": level,
-            "description": description, "applies_to": list(applies_to), "check": check, "patterns": patterns,
+            "id": rule_id,
+            "short_name": name,
+            "title": title,
+            "message": message,
+            "messages": {"error": message} if messages is None else messages,
+            "standard": standard,
+            "level": level,
+            "description": description,
+            "applies_to": list(applies_to),
+            "check": check,
+            "patterns": patterns,
         }
 
     return [
-        rule(0, "Example JDBC usage", "JDBC is not allowed",
-             {"classes": ["com.example.jdbc.Driver", "com.example.jdbc.Connection"], "packages": ["com.example.sql."]},
-             level="ERROR", standard="IS-EXM-0001", check="jdbc"),
-        rule(1, "Example file system usage", "File system access is not allowed",
-             {"classes": ["com.example.io.Disk", "com.example.io.Store", "gw.example.util.Files", "com.example.io.Channel", "com.example.io.Pipe"],
-              "method_regex": {"com.example.io.Store": r"^(remove|rename)\w*$", "gw.example.util.Files": r"(?:copy|move)\w*",
-                               "com.example.io.Channel": r"open(Read|Write)\w*"},
-              "guard_regexes": [r"isLocalEnv\(\)", r"(isLocalHost|isLocalDev)\(\)"]}, check="file_system"),
-        rule(2, "Example keystore usage", "Keystores are not allowed",
-             {"classes": ["com.example.security.Vault"], "packages": ["com.example.keys."]}, level="ERROR", check="keystore"),
-        rule(3, "Example multithreading", "Threads are not allowed",
-             {"classes": ["com.example.thread.Worker", "com.example.thread.Task"], "markers": ["parallel()"]}, check="multithreading"),
-        rule(4, "Example logger usage", "Use the approved logger",
-             {"classes": ["com.guidewire.example.OtherLogger", "org.example.log.Logger"],
-              "allowed": ["gw.example.logging.ExampleLogger", "com.guidewire.connect.example.ExampleGeneralLogger"],
-              "markers": ["System.out.print", "printStackTrace"]},
-             applies_to=["IntegrationGateway"], check="logger"),
-        rule(5, "Example cryptography usage", "Cryptography is not allowed",
-             {"classes": ["com.example.crypto.Cipher", "com.example.crypto.Key", "com.example.crypto.Signer"],
-              "packages": ["com.example.crypto.spi.", "com.example.secure."], "markers": ['("crypto:encrypt', ".pgp("]},
-             check="cryptography"),
-        rule(6, "Example internal API usage", "", {}, check="internal_api", messages={
-            "fix.with": "Replace it with {1}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
-        }),
+        rule(
+            0,
+            "Example JDBC usage",
+            "JDBC is not allowed",
+            {"classes": ["com.example.jdbc.Driver", "com.example.jdbc.Connection"], "packages": ["com.example.sql."]},
+            level="ERROR",
+            standard="IS-EXM-0001",
+            check="jdbc",
+        ),
+        rule(
+            1,
+            "Example file system usage",
+            "File system access is not allowed",
+            {
+                "classes": ["com.example.io.Disk", "com.example.io.Store", "gw.example.util.Files", "com.example.io.Channel", "com.example.io.Pipe"],
+                "method_regex": {"com.example.io.Store": r"^(remove|rename)\w*$", "gw.example.util.Files": r"(?:copy|move)\w*", "com.example.io.Channel": r"open(Read|Write)\w*"},
+                "guard_regexes": [r"isLocalEnv\(\)", r"(isLocalHost|isLocalDev)\(\)"],
+            },
+            check="file_system",
+        ),
+        rule(
+            2,
+            "Example keystore usage",
+            "Keystores are not allowed",
+            {"classes": ["com.example.security.Vault"], "packages": ["com.example.keys."]},
+            level="ERROR",
+            check="keystore",
+        ),
+        rule(
+            3,
+            "Example multithreading",
+            "Threads are not allowed",
+            {"classes": ["com.example.thread.Worker", "com.example.thread.Task"], "markers": ["parallel()"]},
+            check="multithreading",
+        ),
+        rule(
+            4,
+            "Example logger usage",
+            "Use the approved logger",
+            {
+                "classes": ["com.guidewire.example.OtherLogger", "org.example.log.Logger"],
+                "allowed": ["gw.example.logging.ExampleLogger", "com.guidewire.connect.example.ExampleGeneralLogger"],
+                "markers": ["System.out.print", "printStackTrace"],
+            },
+            applies_to=["IntegrationGateway"],
+            check="logger",
+        ),
+        rule(
+            5,
+            "Example cryptography usage",
+            "Cryptography is not allowed",
+            {
+                "classes": ["com.example.crypto.Cipher", "com.example.crypto.Key", "com.example.crypto.Signer"],
+                "packages": ["com.example.crypto.spi.", "com.example.secure."],
+                "markers": ['("crypto:encrypt', ".pgp("],
+            },
+            check="cryptography",
+        ),
+        rule(
+            6,
+            "Example internal API usage",
+            "",
+            {},
+            check="internal_api",
+            messages={
+                "fix.with": "Replace it with {1}",
+                "remove": "Remove the call",
+                "no.fix": "No replacement exists",
+                "notexist": "The member does not exist",
+            },
+        ),
     ]
 
 
@@ -364,10 +451,18 @@ def expected_suite_rules() -> list[dict]:
         _, impl, language = SUITE_INSPECTIONS[index]
         name = short_name(impl)
         return {
-            "id": rule_id, "short_name": name, "language": language, "title": title, "message": message,
-            "messages": {"error": message} if messages is None else messages, "standard": standard, "level": level,
+            "id": rule_id,
+            "short_name": name,
+            "language": language,
+            "title": title,
+            "message": message,
+            "messages": {"error": message} if messages is None else messages,
+            "standard": standard,
+            "level": level,
             "description": JDBC_TEXT if name == "ExampleJdbcUsage" else f"Example description for {name}.",
-            "applies_to": [], "check": check, "patterns": patterns or {},
+            "applies_to": [],
+            "check": check,
+            "patterns": patterns or {},
         }
 
     return [
@@ -375,10 +470,15 @@ def expected_suite_rules() -> list[dict]:
         rule(1, "CPD-020", "Example query usage", "Queries must be bounded"),
         rule(2, "CPD-020", "Example query usage", "Queries must be bounded"),
         rule(3, "CPD-020", "Example query usage", "Queries must be bounded"),
-        rule(4, "CPD-030", "Example typelist file", "Typelist codes must be unique", level="INFO",
-             messages={"error": "Typelist codes must be unique", "warn": "Typelist code is long"}),
-        rule(5, "JPD-001", "Example JDBC usage", "JDBC is not allowed", level="ERROR", standard="IS-EXM-0001", check="jdbc",
-             patterns=JDBC_PATTERNS),
+        rule(
+            4,
+            "CPD-030",
+            "Example typelist file",
+            "Typelist codes must be unique",
+            level="INFO",
+            messages={"error": "Typelist codes must be unique", "warn": "Typelist code is long"},
+        ),
+        rule(5, "JPD-001", "Example JDBC usage", "JDBC is not allowed", level="ERROR", standard="IS-EXM-0001", check="jdbc", patterns=JDBC_PATTERNS),
         rule(6, "CPD-040", "Example file rule", "", messages={}),
     ]
 
@@ -416,6 +516,7 @@ def rule_of(ruleset: dict, rule_id: str) -> dict:
 
 # --- import ----------------------------------------------------------------------------------------
 
+
 def test_import_builds_the_ruleset_from_the_plugin_zip(library, tmp_path, capsys):
     source = plugin_zip(tmp_path / "in")
     code, out, err = run(capsys, "rules", "import", str(source))
@@ -425,8 +526,7 @@ def test_import_builds_the_ruleset_from_the_plugin_zip(library, tmp_path, capsys
     assert (library / "rules/java/9.9.9/source.zip").read_bytes() == source.read_bytes()
 
     ruleset = json.loads(ruleset_file(library).read_text(encoding="utf-8"))
-    assert list(ruleset) == ["schema", "plugin_id", "language", "version", "imported_at", "source_sha256", "rules", "reference_rules",
-                             "internal_api", "settings", "warnings"]
+    assert list(ruleset) == ["schema", "plugin_id", "language", "version", "imported_at", "source_sha256", "rules", "reference_rules", "internal_api", "settings", "warnings"]
     assert (ruleset["schema"], ruleset["plugin_id"], ruleset["language"], ruleset["version"]) == (1, "com.example.assurances", "java", VERSION)
     assert ruleset["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert ruleset["rules"] == expected_rules()
@@ -497,30 +597,52 @@ def test_the_last_imported_version_is_current(library, tmp_path, capsys):
     assert code == 0 and out.startswith("java/9.9.9  reimported")
     assert current_ruleset(library, "java")["version"] == "9.9.9"
     assert current_ruleset(library, "gosu") is None
-    assert tree(library / "rules") == ["java", "java/9.9.8", "java/9.9.8/ruleset.json", "java/9.9.8/source.zip",
-                                       "java/9.9.9", "java/9.9.9/ruleset.json", "java/9.9.9/source.zip"]
+    assert tree(library / "rules") == ["java", "java/9.9.8", "java/9.9.8/ruleset.json", "java/9.9.8/source.zip", "java/9.9.9", "java/9.9.9/ruleset.json", "java/9.9.9/source.zip"]
 
 
 # --- InsuranceSuite Cloud Assurances plugin ------------------------------------------------------
 
+
 def test_the_insurancesuite_zip_is_imported_as_its_own_ruleset(library, tmp_path, capsys):
-    #Given
+    # Given
     source = suite_zip(tmp_path / "in")
 
-    #When
+    # When
     code, out, err = run(capsys, "rules", "import", str(source))
 
-    #Then
+    # Then
     assert (code, err) == (0, "")
     assert out == "insurancesuite/2030.01.2.345  imported  rules=7 reference_rules=1 internal_api=8 warnings=0\n"
-    assert tree(library) == ["rules", "rules/insurancesuite", "rules/insurancesuite/2030.01.2.345",
-                             "rules/insurancesuite/2030.01.2.345/ruleset.json", "rules/insurancesuite/2030.01.2.345/source.zip"]
+    assert tree(library) == [
+        "rules",
+        "rules/insurancesuite",
+        "rules/insurancesuite/2030.01.2.345",
+        "rules/insurancesuite/2030.01.2.345/ruleset.json",
+        "rules/insurancesuite/2030.01.2.345/source.zip",
+    ]
     assert (library / "rules/insurancesuite/2030.01.2.345/source.zip").read_bytes() == source.read_bytes()
     ruleset = json.loads(suite_ruleset_file(library).read_text(encoding="utf-8"))
-    assert list(ruleset) == ["schema", "plugin_id", "language", "version", "studio_version", "imported_at", "source_sha256", "rules",
-                             "reference_rules", "internal_api", "settings", "warnings"]
+    assert list(ruleset) == [
+        "schema",
+        "plugin_id",
+        "language",
+        "version",
+        "studio_version",
+        "imported_at",
+        "source_sha256",
+        "rules",
+        "reference_rules",
+        "internal_api",
+        "settings",
+        "warnings",
+    ]
     assert (ruleset["schema"], ruleset["plugin_id"], ruleset["language"], ruleset["version"], ruleset["studio_version"]) == (
-        1, "com.example.assurances.suite", "insurancesuite", SUITE_VERSION, SUITE_STUDIO_VERSION)
+        1,
+        "com.example.assurances.suite",
+        "insurancesuite",
+        SUITE_VERSION,
+        SUITE_STUDIO_VERSION,
+    )
     assert ruleset["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert ruleset["rules"] == expected_suite_rules()
     assert ruleset["reference_rules"] == [{"id": "CPD-050", "title": "Example reference rule", "messages": {}, "checked": False}]
@@ -532,76 +654,115 @@ def test_the_insurancesuite_zip_is_imported_as_its_own_ruleset(library, tmp_path
 
 
 def test_duplicate_ids_across_languages_are_all_kept(library, tmp_path):
-    #Given
+    # Given
     source = suite_zip(tmp_path / "in")
 
-    #When
+    # When
     ruleset = import_plugin(source, library)["ruleset"]
 
-    #Then
+    # Then
     assert [(rule["id"], rule["language"]) for rule in ruleset["rules"]] == [
-        ("CPD-011", "Gosu"), ("CPD-020", "Gosu"), ("CPD-020", "JSON"), ("CPD-020", "yaml"), ("CPD-030", "XML"), ("JPD-001", "JAVA"),
-        ("CPD-040", None)]
+        ("CPD-011", "Gosu"),
+        ("CPD-020", "Gosu"),
+        ("CPD-020", "JSON"),
+        ("CPD-020", "yaml"),
+        ("CPD-030", "XML"),
+        ("JPD-001", "JAVA"),
+        ("CPD-040", None),
+    ]
     assert ruleset["warnings"] == []
 
 
 def test_the_java_zip_imports_byte_for_byte_beside_the_insurancesuite_ruleset(library, tmp_path, capsys):
-    #Given
+    # Given
     alone = tmp_path / "alone"
     import_plugin(plugin_zip(tmp_path / "a"), alone, now="2030-01-01T00:00:00+00:00")
     import_plugin(suite_zip(tmp_path / "s"), library, now="2030-01-01T00:00:00+00:00")
 
-    #When
+    # When
     result = import_plugin(plugin_zip(tmp_path / "b"), library, now="2030-01-01T00:00:00+00:00")
 
-    #Then
+    # Then
     assert result["status"] == "imported" and result["path"] == ruleset_file(library).parent.resolve()
     assert ruleset_file(library).read_bytes() == ruleset_file(alone).read_bytes()
     assert "studio_version" not in result["ruleset"] and not [rule for rule in result["ruleset"]["rules"] if "language" in rule]
     assert tree(library / "rules") == [
-        "insurancesuite", "insurancesuite/2030.01.2.345", "insurancesuite/2030.01.2.345/ruleset.json",
-        "insurancesuite/2030.01.2.345/source.zip", "java", "java/9.9.9", "java/9.9.9/ruleset.json", "java/9.9.9/source.zip"]
+        "insurancesuite",
+        "insurancesuite/2030.01.2.345",
+        "insurancesuite/2030.01.2.345/ruleset.json",
+        "insurancesuite/2030.01.2.345/source.zip",
+        "java",
+        "java/9.9.9",
+        "java/9.9.9/ruleset.json",
+        "java/9.9.9/source.zip",
+    ]
     assert current_ruleset(library, "java")["version"] == VERSION
     assert current_ruleset(library, "insurancesuite")["version"] == SUITE_VERSION
 
 
 def test_rules_list_shows_the_insurancesuite_ruleset(library, tmp_path, capsys):
-    #Given
+    # Given
     run(capsys, "rules", "import", str(plugin_zip(tmp_path / "a")))
     run(capsys, "rules", "import", str(suite_zip(tmp_path / "s")))
     java = json.loads(ruleset_file(library).read_text(encoding="utf-8"))
     suite = json.loads(suite_ruleset_file(library).read_text(encoding="utf-8"))
 
-    #When
+    # When
     listed = run(capsys, "rules", "list", "--json")
     table = run(capsys, "rules", "list")
 
-    #Then
+    # Then
     assert (listed[0], listed[2]) == (0, "")
     assert json.loads(listed[1]) == [
-        {"language": "insurancesuite", "version": SUITE_VERSION, "status": "current", "imported_at": suite["imported_at"],
-         "plugin_id": "com.example.assurances.suite", "rules": 7, "reference_rules": 1, "internal_api": 8, "warnings": 0,
-         "path": str(suite_ruleset_file(library).parent.resolve())},
-        {"language": "java", "version": VERSION, "status": "current", "imported_at": java["imported_at"], "plugin_id": "com.example.assurances",
-         "rules": 7, "reference_rules": 2, "internal_api": 8, "warnings": 0, "path": str(ruleset_file(library).parent.resolve())},
+        {
+            "language": "insurancesuite",
+            "version": SUITE_VERSION,
+            "status": "current",
+            "imported_at": suite["imported_at"],
+            "plugin_id": "com.example.assurances.suite",
+            "rules": 7,
+            "reference_rules": 1,
+            "internal_api": 8,
+            "warnings": 0,
+            "path": str(suite_ruleset_file(library).parent.resolve()),
+        },
+        {
+            "language": "java",
+            "version": VERSION,
+            "status": "current",
+            "imported_at": java["imported_at"],
+            "plugin_id": "com.example.assurances",
+            "rules": 7,
+            "reference_rules": 2,
+            "internal_api": 8,
+            "warnings": 0,
+            "path": str(ruleset_file(library).parent.resolve()),
+        },
     ]
     width = len(suite["imported_at"])
-    assert table == (0, "\n".join([
-        f"LANGUAGE        VERSION        STATUS   {'IMPORTED'.ljust(width)}  RULES  REFERENCE  INTERNAL_API  WARNINGS",
-        f"insurancesuite  2030.01.2.345  current  {suite['imported_at']}  7      1          8             0",
-        f"java            9.9.9          current  {java['imported_at']}  7      2          8             0",
-    ]) + "\n", "")
+    assert table == (
+        0,
+        "\n".join(
+            [
+                f"LANGUAGE        VERSION        STATUS   {'IMPORTED'.ljust(width)}  RULES  REFERENCE  INTERNAL_API  WARNINGS",
+                f"insurancesuite  2030.01.2.345  current  {suite['imported_at']}  7      1          8             0",
+                f"java            9.9.9          current  {java['imported_at']}  7      2          8             0",
+            ]
+        )
+        + "\n",
+        "",
+    )
 
 
 def test_rules_import_help_names_the_insurancesuite_plugin(capsys):
-    #Given
+    # Given
     argv = ["rules", "import", "--help"]
 
-    #When
+    # When
     with pytest.raises(SystemExit) as exit_info:
         cli.main(argv)
 
-    #Then
+    # Then
     out = " ".join(capsys.readouterr().out.split())
     assert exit_info.value.code == 0
     assert "InsuranceSuite Cloud Assurances plugin zip" in out and "insurancesuite ruleset" in out
@@ -609,13 +770,20 @@ def test_rules_import_help_names_the_insurancesuite_plugin(capsys):
 
 # --- corrections found with the real plugin --------------------------------------------------------
 
+
 def test_item1_hidden_package_inspection_is_the_internal_api_check(library, tmp_path):
     ruleset = imported(library, tmp_path / "in")
     hidden = rule_of(ruleset, "JPD-007")
     assert (hidden["short_name"], hidden["check"], hidden["patterns"]) == ("ExampleHiddenPackageMustFix", "internal_api", {})
-    assert (hidden["message"], hidden["messages"]) == ("", {
-        "fix.with": "Replace it with {1}", "remove": "Remove the call", "no.fix": "No replacement exists", "notexist": "The member does not exist",
-    })
+    assert (hidden["message"], hidden["messages"]) == (
+        "",
+        {
+            "fix.with": "Replace it with {1}",
+            "remove": "Remove the call",
+            "no.fix": "No replacement exists",
+            "notexist": "The member does not exist",
+        },
+    )
     assert rule_of(ruleset, "JPD-001")["messages"] == {"error": "JDBC is not allowed"}
     assert all("messages" in rule for rule in ruleset["rules"])
     assert not [warning for warning in ruleset["warnings"] if "JPD-007" in warning]
@@ -625,8 +793,12 @@ def test_item1_hidden_package_inspection_is_the_internal_api_check(library, tmp_
 def test_item2_bundle_keys_are_never_patterns(library, tmp_path):
     assert classify("jpd078.error") is None and classify("cpd090.fix.with.WARN") is None
     ruleset = imported(library, tmp_path / "in")
-    values = [value for rule in ruleset["rules"] for pattern in rule["patterns"].values()
-              for value in (pattern if isinstance(pattern, list) else [pattern] if isinstance(pattern, str) else [*pattern, *pattern.values()])]
+    values = [
+        value
+        for rule in ruleset["rules"]
+        for pattern in rule["patterns"].values()
+        for value in (pattern if isinstance(pattern, list) else [pattern] if isinstance(pattern, str) else [*pattern, *pattern.values()])
+    ]
     assert values and not [value for value in values if value.startswith(("jpd", "cpd"))]
     assert rule_of(ruleset, "JPD-004")["patterns"]["markers"] == ["parallel()"]
     assert rule_of(ruleset, "JPD-006")["patterns"]["markers"] == ['("crypto:encrypt', ".pgp("]
@@ -636,7 +808,9 @@ def test_item3_file_system_method_regexes_follow_their_class(library, tmp_path):
     patterns = rule_of(imported(library, tmp_path / "in"), "JPD-002")["patterns"]
     assert patterns["classes"] == ["com.example.io.Disk", "com.example.io.Store", "gw.example.util.Files", "com.example.io.Channel", "com.example.io.Pipe"]
     assert patterns["method_regex"] == {
-        "com.example.io.Store": r"^(remove|rename)\w*$", "gw.example.util.Files": r"(?:copy|move)\w*", "com.example.io.Channel": r"open(Read|Write)\w*",
+        "com.example.io.Store": r"^(remove|rename)\w*$",
+        "gw.example.util.Files": r"(?:copy|move)\w*",
+        "com.example.io.Channel": r"open(Read|Write)\w*",
     }
 
 
@@ -661,8 +835,12 @@ def test_item5_without_valid_camel_logger_nothing_is_allowed(library, tmp_path, 
     assert ruleset["warnings"] == [warning]
     patterns = rule_of(ruleset, "JPD-005")["patterns"]
     assert "allowed" not in patterns
-    assert patterns["classes"] == ["gw.example.logging.ExampleLogger", "com.guidewire.connect.example.ExampleGeneralLogger",
-                                   "com.guidewire.example.OtherLogger", "org.example.log.Logger"]
+    assert patterns["classes"] == [
+        "gw.example.logging.ExampleLogger",
+        "com.guidewire.connect.example.ExampleGeneralLogger",
+        "com.guidewire.example.OtherLogger",
+        "org.example.log.Logger",
+    ]
 
 
 def test_item6_internal_api_entries_carry_replacement_and_level(library, tmp_path):
@@ -675,6 +853,7 @@ def test_item7_settings_keep_the_other_name_value_lists(library, tmp_path):
 
 
 # --- list ------------------------------------------------------------------------------------------
+
 
 def test_rules_list_prints_a_table_and_json(library, tmp_path, capsys):
     assert run(capsys, "rules", "list") == (0, "no rulesets imported\n", "")
@@ -689,10 +868,30 @@ def test_rules_list_prints_a_table_and_json(library, tmp_path, capsys):
     code, out, err = run(capsys, "rules", "list", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == [
-        {"language": "java", "version": "9.9.10", "status": "current", "imported_at": newest["imported_at"], "plugin_id": "com.example.assurances",
-         "rules": 7, "reference_rules": 2, "internal_api": 8, "warnings": 1, "path": str(ruleset_file(library, "9.9.10").parent.resolve())},
-        {"language": "java", "version": "9.9.9", "status": "superseded", "imported_at": oldest["imported_at"], "plugin_id": "com.example.assurances",
-         "rules": 7, "reference_rules": 2, "internal_api": 8, "warnings": 0, "path": str(ruleset_file(library, "9.9.9").parent.resolve())},
+        {
+            "language": "java",
+            "version": "9.9.10",
+            "status": "current",
+            "imported_at": newest["imported_at"],
+            "plugin_id": "com.example.assurances",
+            "rules": 7,
+            "reference_rules": 2,
+            "internal_api": 8,
+            "warnings": 1,
+            "path": str(ruleset_file(library, "9.9.10").parent.resolve()),
+        },
+        {
+            "language": "java",
+            "version": "9.9.9",
+            "status": "superseded",
+            "imported_at": oldest["imported_at"],
+            "plugin_id": "com.example.assurances",
+            "rules": 7,
+            "reference_rules": 2,
+            "internal_api": 8,
+            "warnings": 0,
+            "path": str(ruleset_file(library, "9.9.9").parent.resolve()),
+        },
     ]
 
     code, out, err = run(capsys, "rules", "list", "--library", str(library))
@@ -706,6 +905,7 @@ def test_rules_list_prints_a_table_and_json(library, tmp_path, capsys):
 
 
 # --- invalid input ---------------------------------------------------------------------------------
+
 
 def not_a_zip(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
@@ -729,14 +929,17 @@ def two_jars(folder: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize(("make", "message"), [
-    (lambda folder: folder / "missing.zip", "{path}: not found"),
-    (not_a_zip, "{path}: not a zip file"),
-    (lambda folder: plugin_zip(folder, with_jar=False), "{path}: no lib/cloud-assurances-plugin-<language>-<version>.jar in the zip"),
-    (lambda folder: plugin_zip(folder, with_plugin_xml=False), "{path}: " + JAR + " has no META-INF/plugin.xml"),
-    (plugin_jar_not_a_zip, "{path}: " + JAR + " is not a zip file"),
-    (two_jars, "{path}: more than one plugin jar: lib/cloud-assurances-plugin-java-9.9.8.jar, " + JAR),
-])
+@pytest.mark.parametrize(
+    ("make", "message"),
+    [
+        (lambda folder: folder / "missing.zip", "{path}: not found"),
+        (not_a_zip, "{path}: not a zip file"),
+        (lambda folder: plugin_zip(folder, with_jar=False), "{path}: no lib/cloud-assurances-plugin-<language>-<version>.jar in the zip"),
+        (lambda folder: plugin_zip(folder, with_plugin_xml=False), "{path}: " + JAR + " has no META-INF/plugin.xml"),
+        (plugin_jar_not_a_zip, "{path}: " + JAR + " is not a zip file"),
+        (two_jars, "{path}: more than one plugin jar: lib/cloud-assurances-plugin-java-9.9.8.jar, " + JAR),
+    ],
+)
 def test_an_invalid_plugin_zip_is_rejected_and_writes_nothing(library, tmp_path, capsys, make, message):
     assert run(capsys, "rules", "import", str(plugin_zip(tmp_path / "good", "9.9.1")))[0] == 0
     before = tree(library)
@@ -758,8 +961,7 @@ def test_an_invalid_plugin_zip_in_an_empty_library_creates_nothing(library, tmp_
 def test_unsafe_zip_entries_are_never_extracted(library, tmp_path, capsys):
     work = tmp_path / "work" / "deep"
     work.mkdir(parents=True)
-    unsafe = {"../evil.txt": b"x", "../../evil-two.txt": b"x", "/abs-evil.txt": b"x", "C:/drive-evil.txt": b"x",
-              "../lib/cloud-assurances-plugin-java-1.0.0.jar": plugin_jar()}
+    unsafe = {"../evil.txt": b"x", "../../evil-two.txt": b"x", "/abs-evil.txt": b"x", "C:/drive-evil.txt": b"x", "../lib/cloud-assurances-plugin-java-1.0.0.jar": plugin_jar()}
     source = plugin_zip(tmp_path / "in", extra=unsafe)
     with zipfile.ZipFile(source) as archive:
         assert set(unsafe) <= set(archive.namelist())
@@ -780,6 +982,7 @@ def test_unsafe_zip_entries_are_never_extracted(library, tmp_path, capsys):
 
 
 # --- command line ----------------------------------------------------------------------------------
+
 
 def test_rules_help_names_the_import_and_list_commands(capsys):
     with pytest.raises(SystemExit) as exit_info:
