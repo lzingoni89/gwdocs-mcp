@@ -117,13 +117,20 @@ class SiteSession:
         return PdfInfo(url=url, etag=headers.get("etag", "") or last_modified, last_modified=last_modified)
 
     def download(self, info: PdfInfo, target: Path) -> int:
-        """Write the PDF to `target` and return its size; anything that is not a PDF is an error."""
+        """Write the PDF to `target` and return its size; anything that is not a PDF is an error.
+
+        The answer must carry the validator the probe saw, so the ETag stored after the import describes the
+        bytes imported and not a PDF the site replaced between the two requests.
+        """
         response = self._get(info.url)
         if 300 <= response.status < 400:
             raise _status_error(self._where(info.url), response.status)
         body = self._call(info.url, response.body) if response.status == 200 else b""
         if not body.startswith(PDF_MAGIC):
             raise SiteError(f"{self._where(info.url)}: not a PDF (HTTP {response.status})")
+        headers = response.headers
+        if info.etag and (headers.get("etag", "") or headers.get("last-modified", "")) != info.etag:
+            raise SiteError(f"{self._where(info.url)}: the PDF changed between the check and the download")
         target = Path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)

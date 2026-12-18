@@ -318,7 +318,7 @@ def test_pdf_info_is_none_when_the_site_serves_no_pdf(status, body):
 
 
 def test_download_writes_the_pdf(tmp_path):
-    request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, body=b"%PDF-1.7 whole file")})
+    request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, body=b"%PDF-1.7 whole file", headers={"etag": '"abc"'})})
     target = tmp_path / "1" / "A.pdf"
     assert SiteSession(request).download(PdfInfo(PDF_URL, '"abc"', PUBLISHED), target) == len(b"%PDF-1.7 whole file")
     assert target.read_bytes() == b"%PDF-1.7 whole file"
@@ -537,3 +537,15 @@ def test_pdf_info_is_an_error_when_the_redirect_goes_elsewhere(location):
     answer = FakeResponse(PDF_URL, status=302, body=b"Found", headers={"location": location})
     with pytest.raises(SiteError, match=r"HTTP 302 \(redirect not followed\)$"):
         SiteSession(FakeRequest({PDF_URL: answer})).pdf_info("cloud/a", "A.pdf")
+
+
+def test_a_confirmed_link_url_ending_in_a_slash_is_an_error():
+    with pytest.raises(ValueError, match="invalid `url` 'cloud/a/'"):
+        confirmed_links({"a-doc": {"status": "confirmed", "url": "cloud/a/", "pdf": "A.pdf"}})
+
+
+def test_download_refuses_a_pdf_whose_validator_is_not_the_probed_one(tmp_path):
+    request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, body=b"%PDF-1.7 previous", headers={"etag": '"old"'})})
+    with pytest.raises(SiteError, match=r"^docs\.guidewire\.com/cloud/a/pdf/A\.pdf: the PDF changed between the check and the download$"):
+        SiteSession(request).download(PdfInfo(PDF_URL, '"new"', PUBLISHED), tmp_path / "A.pdf")
+    assert not (tmp_path / "A.pdf").exists()

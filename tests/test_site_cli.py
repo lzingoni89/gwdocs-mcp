@@ -596,3 +596,43 @@ def test_site_update_through_the_real_session_downloads_again_a_pdf_without_etag
     assert (code, problems(err)) == (0, [])
     assert out.splitlines()[0] == f"{DOC}  {LINKED}  changed  downloaded {len(b'%PDF-fake billing-guide 2026.03 second')} bytes"
     assert len(converter) == 3 and stored(library)[DOC]["etags"] == {}
+
+
+def test_site_update_refuses_a_link_url_ending_in_a_slash_instead_of_missing_the_newer_release(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(url=f"{LINKED}/", etags={f"{LINKED}/": '"v2"'})})
+    billing_site(site)
+    before = links_file(library).read_bytes()
+
+    code, out, err = run(capsys, "site", "update")
+
+    expected = f"error: site-links.json: the confirmed link of {DOC} has an invalid `url` '{LINKED}/': expected a relative site path such as cloud/is/202607/configpc\n"
+    assert (code, out, err) == (1, "", expected)
+    assert site.sessions == [] and site.downloads == [] and len(converter) == 1
+    assert links_file(library).read_bytes() == before
+
+
+def test_site_update_stores_no_etag_when_the_download_is_not_the_pdf_it_probed(library, converter, tmp_path, capsys, answers, monkeypatch):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'})})
+    serve_pdf(answers, NEWER, b"", status=404)
+    url = pdf_url(LINKED, "BillingGuide.pdf")
+    probe = FakeResponse(url, status=206, body=b"%PDF-fake billing-guide 2026.03 v2", headers={"etag": '"v2"'})
+    stale = FakeResponse(url, body=b"%PDF-fake billing-guide 2026.03 v1", headers={"etag": '"v1"'})
+
+    class Rollout(FakeRequest):
+        def get(self, url, headers=None, max_redirects=None):
+            self.answers[probe.url] = probe if headers else stale
+            return super().get(url, headers=headers, max_redirects=max_redirects)
+
+    @contextmanager
+    def open_site_session(browser):
+        yield SiteSession(Rollout(answers))
+
+    monkeypatch.setattr(cli, "open_site_session", open_site_session)
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert code == 1 and out == f"{DOC}  {NEWER}  release 2026.07 has no BillingGuide.pdf\n"
+    assert problems(err) == [f"error: {DOC}: docs.guidewire.com/{LINKED}/pdf/BillingGuide.pdf: the PDF changed between the check and the download", "1 failed"]
+    assert len(converter) == 1 and stored(library) == {DOC: confirmed(etags={LINKED: '"v1"'})}

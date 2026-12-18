@@ -55,12 +55,13 @@ def is_pdf_name(name) -> bool:
 
 
 def is_site_path(url) -> bool:
-    """A document URL relative to the site, as the catalogue stores it: no scheme, host, `..` segment or backslash."""
+    """A document URL relative to the site, exactly as the catalogue stores it: no scheme, host, `..` segment,
+    backslash, or slash at either end (the site ids of the catalogue are looked up by this spelling)."""
     if not isinstance(url, str) or not url or url != url.strip() or _CONTROL.search(url):
         return False
-    if "\\" in url or ":" in url or url.startswith("/"):
+    if "\\" in url or ":" in url:
         return False
-    return all(segment not in ("", ".", "..") for segment in url.rstrip("/").split("/"))
+    return all(segment not in ("", ".", "..") for segment in url.split("/"))
 
 
 def confirmed_links(links: dict[str, dict]) -> dict[str, dict]:
