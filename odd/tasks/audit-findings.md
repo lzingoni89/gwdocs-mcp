@@ -22,7 +22,7 @@ Small fixes with tests first; the concurrency change (T5) gets its own commit an
 - [x] T3 (S9, S10, S11) inline — subsections documentation, skill line, spike removal. Commit: 3b26166
 - [x] T4 (S4, S5, S6) worker, after T1 and T5 — regex cache and rules module boundaries, no behaviour change. Commit: a18a4e9
 - [x] T5 (S7) worker — narrow `_embed_lock` in `DocsService.search_docs`. Risk item 4 (concurrency): own commit, independent verifier. Commit: 504625a
-- [x] T6 (S7) inline — deterministic lock tests answering R3-001. Commit: this one
+- [x] T6 (S7) inline — deterministic lock tests answering R3-001. Commit: 2aa43d6
 
 ## Log
 - L1 (user, 2026-12-18): "avancemos con los hallazgos de la auditoría"
@@ -39,3 +39,5 @@ Small fixes with tests first; the concurrency change (T5) gets its own commit an
 - L12 (slice boundary): the branch holds about 500 authored lines before T4, past the ~400-line slice; the delivery shape is the user's choice when publishing.
 - L13 (user answers, 2026-12-18): delivery "Un solo PR (recomendado)"; the 50 ms test "Sí, endurecerlo ahora (recomendado)". T6 added.
 - L14 (evidence, T6): three tests from the verifier's probes in `tests/test_mcp_server.py`: the embedder asserts the lock is held on every member while two searches meet inside the full-text statement on separate connections with the lock free; the first search without vectors loads the model once under the lock; a failing embedding releases the lock. With the lock removed from `_LockedEmbedder.embed_query` in the working tree the first one failed 3 of 3 runs; restored, the three pass repeatedly. Fast suite 501 passed / 14 skipped / 4 deselected; `ruff check` and `ruff format --check` clean.
+- L15 (delivery, 2026-12-18): merged into `main` by the user through PR #3 (merge bfa3efc); the hosted `checks` job passed on the PR, which closes the "Not verified" of L9; the branch was deleted locally and on origin.
+- L16 (follow-up, 2026-12-18): after the session restart the MCP server answers with the merged code; the installed skill copy (`~/.gentle-shell/agent/skills/guidewire-docs/SKILL.md`) was refreshed from `skills/guidewire-docs/SKILL.md` (S10); `spike/out/rerank/models/` (1.2 GB, `odd/tasks/hardening-deps.md` L10) was deleted on the user's request.
