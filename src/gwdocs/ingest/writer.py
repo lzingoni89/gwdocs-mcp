@@ -2,27 +2,16 @@
 
 import json
 import shutil
-import time
 import uuid
 from pathlib import Path
 
+from gwdocs.fsretry import RENAME_RETRY_DELAYS, retry_on_permission_error
 from gwdocs.ingest.extract import Block
 from gwdocs.ingest.images import RenderedImage
 
-# Seconds to wait before each retry of a swap rename that Windows denied: antivirus scanners and the
-# search indexer briefly lock freshly written files.
-RENAME_RETRY_DELAYS = (0.5, 1, 2, 4, 8)
-
 
 def _rename(src: Path, dest: Path) -> None:
-    for delay in (*RENAME_RETRY_DELAYS, None):
-        try:
-            src.rename(dest)
-            return
-        except PermissionError:
-            if delay is None:
-                raise
-            time.sleep(delay)
+    retry_on_permission_error(lambda: src.rename(dest), RENAME_RETRY_DELAYS)
 
 
 def render_markdown(blocks: list[Block]) -> str:

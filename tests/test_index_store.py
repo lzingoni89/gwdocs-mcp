@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import sqlite_vec
 from gwdocs.index import (
     EmbeddingModelMismatch,
     IndexFormatError,
+    SchemaVersionError,
     get_page,
     get_section,
     index_version,
@@ -166,6 +168,46 @@ def test_open_index_sets_up_schema(tmp_path: Path):
     assert conn.execute("SELECT value FROM meta WHERE key = 'index_format'").fetchone()[0] == "2"
     conn.close()
     open_index(tmp_path / "x" / "index.sqlite").close()  # reopening an existing index is fine
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list[sqlite3.Connection]:
+    connections: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        connections.append(real_connect(*args, **kwargs))
+        return connections[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return connections
+
+
+def assert_released(connections: list[sqlite3.Connection], path: Path) -> None:
+    assert connections
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+    path.rename(path.with_name("moved.sqlite"))
+
+
+def test_open_index_closes_the_connection_when_the_schema_version_is_wrong(tmp_path: Path, opened):
+    path = tmp_path / "index.sqlite"
+    conn = open_index(path)
+    conn.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+    conn.close()
+    opened.clear()
+    with pytest.raises(SchemaVersionError, match="v99"):
+        open_index(path)
+    assert_released(opened, path)
+
+
+def test_connect_closes_the_connection_when_the_file_is_not_a_database(tmp_path: Path, opened):
+    path = tmp_path / "index.sqlite"
+    path.write_bytes(b"not a database " * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        open_index(path)
+    assert_released(opened, path)
 
 
 @pytest.mark.parametrize("query", ["allowOverwrite", "ig.rest.global.spec_copy"])

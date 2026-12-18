@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+from gwdocs.fsretry import RENAME_RETRY_DELAYS, retry_on_permission_error
 from gwdocs.index.embed import Embedder
 from gwdocs.index.paths import from_stored_path
 from gwdocs.index.retrieve import safe_join
@@ -51,7 +52,7 @@ def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        retry_on_permission_error(lambda: os.replace(tmp, path), RENAME_RETRY_DELAYS)
     finally:
         tmp.unlink(missing_ok=True)
 

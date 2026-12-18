@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from gwdocs.registry import (
     set_products,
     stale_versions,
     sync_library,
+    write_manifest,
 )
 
 DOC = "billing-guide"
@@ -494,3 +496,48 @@ def test_sync_library_reports_a_database_error_per_version_and_continues(conn, r
     assert [e["path"] for e in report["errors"]] == [str(broken)]
     assert report["errors"][0]["error"].startswith("IntegrityError: ")
     assert statuses(conn) == {good: "current"}
+
+
+# --- atomic writes -------------------------------------------------------------------------------
+
+
+def test_write_manifest_retries_a_replace_denied_for_a_moment(root, monkeypatch):
+    """Antivirus or search indexers briefly lock freshly written files on Windows."""
+    import gwdocs.registry as registry
+
+    version = make_version(root, "2024.11")
+    replace, failures = os.replace, []
+
+    def flaky_replace(src, dest):
+        if len(failures) < 2:
+            failures.append(Path(src).name)
+            raise PermissionError("[WinError 5] Access is denied")
+        return replace(src, dest)
+
+    assert registry.RENAME_RETRY_DELAYS == (0.5, 1, 2, 4, 8)
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    monkeypatch.setattr(registry, "RENAME_RETRY_DELAYS", (0, 0, 0))
+    write_manifest(version, {**read_manifest(version), "products": ["PolicyCenter"]})
+    assert len(failures) == 2
+    assert read_manifest(version)["products"] == ["PolicyCenter"]
+    assert not [p.name for p in version.iterdir() if p.name.startswith(".")]
+
+
+def test_write_manifest_raises_when_the_replace_stays_denied(root, monkeypatch):
+    import gwdocs.registry as registry
+
+    version = make_version(root, "2024.11")
+    before = (version / "manifest.json").read_text(encoding="utf-8")
+    attempts = []
+
+    def denied_replace(src, dest):
+        attempts.append(Path(src).name)
+        raise PermissionError("[WinError 5] Access is denied")
+
+    monkeypatch.setattr(os, "replace", denied_replace)
+    monkeypatch.setattr(registry, "RENAME_RETRY_DELAYS", (0, 0))
+    with pytest.raises(PermissionError):
+        write_manifest(version, {**read_manifest(version), "products": ["PolicyCenter"]})
+    assert len(attempts) == 3
+    assert (version / "manifest.json").read_text(encoding="utf-8") == before
+    assert not [p.name for p in version.iterdir() if p.name.startswith(".")]

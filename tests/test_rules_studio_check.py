@@ -6,6 +6,8 @@ Every rule id, title, message and non-JDK class here is invented: the repository
 
 import copy
 import json
+import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -846,3 +848,27 @@ def test_lookup_gosu_error_marks_truncated_beyond_the_limit():
     data = lookup_gosu_error(ERRORS, "Example symbol fooBar is not known", limit=1)
     assert (data["matches"], data["truncated"]) == ([{"key": "MSG_EX_UNKNOWN_SYMBOL", "message": "Example symbol {0} is not known"}], True)
     assert lookup_gosu_error(ERRORS, "Example symbol fooBar is not known", limit=2)["truncated"] is False
+
+
+def test_lookup_gosu_error_compiles_each_template_once_over_repeated_lookups(monkeypatch):
+    # Given
+    marker = uuid.uuid4().hex
+    catalog = {f"MSG_EX_{index}": f"Example {marker} template {index} with {{0}}" for index in range(600)}
+    ruleset = {**STUDIO, "gosu_errors": catalog}
+    compiled = []
+    compile_regex = re.compile
+
+    def counting(pattern, flags=0):
+        compiled.append(pattern)
+        return compile_regex(pattern, flags)
+
+    monkeypatch.setattr(re, "compile", counting)
+
+    # When
+    first = lookup_gosu_error(ruleset, f"Example {marker} template 7 with thing")
+    second = lookup_gosu_error(ruleset, f"Example {marker} template 7 with thing")
+
+    # Then
+    assert first == second
+    assert first["matches"] == [{"key": "MSG_EX_7", "message": catalog["MSG_EX_7"]}]
+    assert len(compiled) == len(set(compiled)) == len(catalog)

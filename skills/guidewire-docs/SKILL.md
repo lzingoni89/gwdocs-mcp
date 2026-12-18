@@ -33,7 +33,7 @@ memory: Guidewire APIs, properties and conventions change between releases.
 
 ## Workflow
 
-1. **Narrow by product, not by release.** Searches already use the current (last imported) version of each document. Most documents report `Latest`, another release string, or none, so passing `release` silently hides most of the library: leave it out. Filter with `product` (`PolicyCenter`, `InsuranceSuite`, `IntegrationGateway`, `AppEvents`, ...) or `doc_id`. Use `release` only with `doc_id` and `include_superseded: true` to compare versions of one document. Still note the project's target version (build files, `gradle.properties`) and flag when the docs' release differs from it.
+1. **Narrow by product, not by release.** Searches already use the current (last imported) version of each document. Most documents report `Latest`, another release string, or none, so passing `release` silently hides most of the library: leave it out. Filter with `product` (`PolicyCenter`, `BillingCenter`, `ClaimCenter`, `IntegrationGateway`, `AppEvents`, ...) or `doc_id`. Use `release` only with `doc_id` and `include_superseded: true` to compare versions of one document. Still note the project's target version (build files, `gradle.properties`) and flag when the docs' release differs from it.
 2. **Search before writing.** Run 1–3 focused `search_docs` queries (identifier query + intent query). Snippets are truncated: never act on a snippet alone.
 3. **Read the section.** Call `get_section` on the best hits (set `include_subsections` for overview chapters). Read code samples and property tables in full; they carry the exact names, defaults and constraints.
 4. **Look at diagrams when architecture matters** (`get_image`).

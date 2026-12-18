@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gwdocs.rules.plugin import RulesError
+from gwdocs.rules.source import blank, closing_index, make_finding, mask
 
 LIMITS = (
     "check_code is a text check of imports and qualified names, not the type analysis the IntelliJ Cloud Assurances plugin "
@@ -106,72 +107,19 @@ def _product_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.casefold())
 
 
-def _blank(buffers, start: int, end: int) -> None:
-    for buffer in buffers:
-        for index in range(start, end):
-            if buffer[index] != "\n":
-                buffer[index] = " "
-
-
-def _mask(text: str) -> tuple[str, str]:
-    """`text` with comments blanked, and the same with string and character literal contents blanked too.
-
-    Both keep every offset and line break of `text`, so positions map back to the original lines.
-    """
-    code, bare = list(text), list(text)
-    i, n = 0, len(text)
-    while i < n:
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            end = n if end < 0 else end
-            _blank((code, bare), i, end)
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
-            _blank((code, bare), i, end)
-        elif text.startswith('"""', i):
-            close = text.find('"""', i + 3)
-            end = n if close < 0 else close + 3
-            _blank((bare,), i + 3, n if close < 0 else close)
-        elif text[i] in "\"'":
-            quote, j = text[i], i + 1
-            while j < n and text[j] not in (quote, "\n"):
-                j += 2 if text[j] == "\\" else 1
-            j = min(j, n)
-            _blank((bare,), i + 1, j)
-            end = j + 1 if j < n and text[j] == quote else j
-        else:
-            i += 1
-            continue
-        i = max(end, i + 1)
-    return "".join(code), "".join(bare)
-
-
-def _closing(text: str, start: int, opening: str, closing: str) -> int | None:
-    depth = 0
-    for index in range(start, len(text)):
-        if text[index] == opening:
-            depth += 1
-        elif text[index] == closing:
-            depth -= 1
-            if depth == 0:
-                return index
-    return None
-
-
 class _Source:
     """One source text: its masked views, line starts and resolved references."""
 
     def __init__(self, text: str, language: str, known: set[str], java_lang: set[str]):
-        self.code, bare = _mask(text)
+        self.code, bare = mask(text)
         self.starts = [0, *(match.end() for match in re.finditer("\n", text))]
         body = list(bare)
         for match in _PACKAGE.finditer(bare):
-            _blank((body,), match.start(), match.end())
+            blank((body,), match.start(), match.end())
         imports = []
         for match in _IMPORTS[language].finditer(bare):
             imports.append((match.start("name"), match.group("name")))
-            _blank((body,), match.start(), match.end())
+            blank((body,), match.start(), match.end())
         self.body = "".join(body)
 
         simple: dict[str, str] = {}
@@ -221,20 +169,6 @@ def _message(rule: dict) -> str:
     return rule.get("message") or rule.get("title") or rule["id"]
 
 
-def _finding(rule: dict, line: int, match: str, message: str, level: str | None = None, replacement: str | None = None) -> dict:
-    finding = {
-        "rule_id": rule["id"],
-        "standard": rule.get("standard"),
-        "level": level or rule.get("level") or "WARNING",
-        "line": line,
-        "match": match,
-        "message": message.replace("{0}", match),
-    }
-    if replacement:
-        finding["replacement"] = replacement
-    return finding
-
-
 def _class_match(resolved: str, classes: set[str], packages: list[str]) -> str | None:
     match = _first_prefix(resolved, classes)
     if match:
@@ -251,7 +185,7 @@ def _references(rule: dict, source: _Source) -> list[dict]:
             continue
         match = _class_match(ref.resolved, classes, packages)
         if match:
-            found.append(_finding(rule, source.line(ref.start), match, _message(rule)))
+            found.append(make_finding(rule, source.line(ref.start), match, _message(rule)))
     return found
 
 
@@ -265,7 +199,7 @@ def _markers(rule: dict, source: _Source) -> list[dict]:
             pattern = (r"(?<![\w$])" if re.match(r"[\w$]", marker) else "") + re.escape(marker)
             text = source.code if any(quote in marker for quote in "\"'") else source.body
         for match in re.finditer(pattern, text):
-            found.append(_finding(rule, source.line(match.start()), re.sub(r"\s+", "", match.group()), _message(rule)))
+            found.append(make_finding(rule, source.line(match.start()), re.sub(r"\s+", "", match.group()), _message(rule)))
     return found
 
 
@@ -274,7 +208,7 @@ def _guarded(body: str, guard_regexes: list[str]) -> list[tuple[int, int]]:
     guards = [regex for regex in map(_regex, guard_regexes) if regex]
     spans = []
     for match in _IF.finditer(body) if guards else ():
-        close = _closing(body, match.end() - 1, "(", ")")
+        close = closing_index(body, match.end() - 1, "(", ")")
         if close is None:
             continue
         condition = body[match.end() : close]
@@ -284,7 +218,7 @@ def _guarded(body: str, guard_regexes: list[str]) -> list[tuple[int, int]]:
         while start < len(body) and body[start].isspace():
             start += 1
         if body.startswith("{", start):
-            end = _closing(body, start, "{", "}")
+            end = closing_index(body, start, "{", "}")
         else:
             ends = [position for position in (body.find(";", start), body.find("\n", start)) if position >= 0]
             end = min(ends) if ends else None
@@ -307,24 +241,24 @@ def _file_system(rule: dict, source: _Source, path: str | None) -> list[dict]:
         if not match:
             continue
         if match not in method_regex:
-            found.append(_finding(rule, source.line(ref.start), match, _message(rule)))
+            found.append(make_finding(rule, source.line(ref.start), match, _message(rule)))
             continue
         method = ref.resolved[len(match) + 1 :]
         regex = _regex(method_regex[match])
         if method and "." not in method and regex and regex.fullmatch(method) and _CALL_AFTER.match(source.body, ref.end):
-            found.append(_finding(rule, source.line(ref.start), f"{match}.{method}", _message(rule)))
+            found.append(make_finding(rule, source.line(ref.start), f"{match}.{method}", _message(rule)))
     return found
 
 
 def _wording(rule: dict, case: str, replacement: str | None = None) -> str:
-    """Plugin wording of an internal-API case: `{1}` is the replacement, `{0}` (the element) is filled by `_finding`."""
+    """Plugin wording of an internal-API case: `{1}` is the replacement, `{0}` (the element) is filled by `make_finding`."""
     return ((rule.get("messages") or {}).get(case) or DEFAULT_WORDING[case]).replace("{1}", replacement or "")
 
 
 def _internal_finding(rule: dict, line: int, key: str, entry: dict) -> dict:
     replacement = entry.get("replacement")
     case = "fix.with" if replacement else "remove" if entry.get("remove") else "no.fix"
-    return _finding(rule, line, key, _wording(rule, case, replacement), entry.get("level") or "WARNING", replacement)
+    return make_finding(rule, line, key, _wording(rule, case, replacement), entry.get("level") or "WARNING", replacement)
 
 
 def _internal_api(rule: dict, entries: dict, source: _Source, allowed: set[str]) -> list[dict]:
@@ -349,7 +283,7 @@ def _internal_api(rule: dict, entries: dict, source: _Source, allowed: set[str])
             found.append(_internal_finding(rule, line, key, entries[key]))
         elif ref.resolved.startswith(INTERNAL_PREFIXES) and not _first_prefix(ref.resolved, known):
             match = _class_part(ref.resolved)
-            found.append(_finding(rule, line, match, _wording(rule, "notexist"), "WARNING"))
+            found.append(make_finding(rule, line, match, _wording(rule, "notexist"), "WARNING"))
     for cls, calls in methods.items():
         if not any(_hit(ref.resolved, cls) for ref in source.refs):
             continue

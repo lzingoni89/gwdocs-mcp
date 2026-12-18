@@ -274,6 +274,25 @@ def test_search_prints_ranked_hits_and_json(library, capsys):
     assert run(capsys, "search", "billing plans", "--doc", "nope")[1].strip() == "no results"
 
 
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_search_rejects_a_limit_below_1(library, capsys, monkeypatch, limit):
+    monkeypatch.setattr(cli, "search", lambda *a, **k: pytest.fail("searched"))
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["search", "billing plans", "--limit", limit])
+    out, err = capsys.readouterr()
+    assert exit_info.value.code == 2
+    assert out == ""
+    assert "usage:" in err and f"--limit: expected a whole number of 1 or more, got {limit!r}" in err
+
+
+def test_search_limit_1_returns_one_hit(library, capsys):
+    make_version(library, "2024.11")
+    make_version(library, "2025.03")
+    run(capsys, "sync")
+    code, out, _ = run(capsys, "search", "billing plans", "--all-versions", "--json", "--limit", "1")
+    assert code == 0 and len(json.loads(out)) == 1
+
+
 def test_section_and_page_print_markdown(library, capsys):
     make_version(library, "2024.11")
     run(capsys, "sync")
@@ -376,6 +395,14 @@ def test_stale_and_reingest_stale(library, converter, tmp_path, capsys):
     assert f"{DOC}/2024.11_2026-01-01  indexed" in out and "2023.10_2026-01-01  skipped: needs the original PDF" in out
     assert read_manifest(old)["pipeline_version"] == cli.pipeline_version()
     assert [item for item in run(capsys, "stale")[1].splitlines() if "2024.11" in item] == []
+
+
+def test_an_index_that_is_not_a_database_is_an_error_not_a_traceback(library, capsys, tmp_path):
+    (tmp_path / "index.sqlite").write_bytes(b"not a database " * 100)
+    code, out, err = run(capsys, "list")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("error: ")
 
 
 # --- startup ---------------------------------------------------------------------------------------

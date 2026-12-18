@@ -42,24 +42,27 @@ from gwdocs.registry import normalize_products  # noqa: E402
 from gwdocs.rules import (  # noqa: E402
     INSURANCESUITE,
     INSURANCESUITE_LANGUAGES,
-    METADATA_SCHEMAS,
     PCF,
     SOURCE_LANGUAGES,
     STUDIO_LIMITS,
     STUDIO_SOURCE_LANGUAGES,
+    ImportedSchema,
     MissingSchemaError,
+    NoPcfSchemaError,
+    NoStudioRulesetError,
+    NoStudioSchemasError,
     RulesError,
     check_all,
     current_ruleset,
     insurancesuite_summary,
     lookup_gosu_error,
     lookup_internal_api,
-    pcf_schema,
+    pcf_metadata_schema,
     rules_summary,
     ruleset_language,
-    studio_schemas_dir,
+    studio_metadata_schema,
     studio_summary,
-    validate_metadata,
+    validate_imported,
 )
 
 log = logging.getLogger(__name__)
@@ -209,6 +212,21 @@ def slice_markdown(markdown: str, offset: int, max_chars: int) -> tuple[str, int
     return markdown[offset:end], (end if end < len(markdown) else None)
 
 
+class _LockedEmbedder:
+    """A loaded embedder for `search` whose query embedding takes `lock`, so the SQL around it runs outside.
+
+    `model_id` and `dim` are read once, by the caller holding `lock`.
+    """
+
+    def __init__(self, embedder: Embedder, lock: threading.Lock):
+        self._embedder, self._lock = embedder, lock
+        self.model_id, self.dim = embedder.model_id, embedder.dim
+
+    def embed_query(self, text: str) -> list[float]:
+        with self._lock:
+            return self._embedder.embed_query(text)
+
+
 class DocsService:
     """The tools' logic over one index file: a SQLite connection per call, one shared warm embedder."""
 
@@ -278,8 +296,9 @@ class DocsService:
             raise ToolError("query must not be empty")
         products = normalize_products([product]) if product else []
         limit = max(1, min(int(limit), MAX_LIMIT))
-        with self._read() as conn, self._embed_lock:
-            embedder = self._ready_embedder()
+        with self._read() as conn:
+            with self._embed_lock:
+                embedder = _LockedEmbedder(self._ready_embedder(), self._embed_lock)
             hits = search(
                 conn, query, embedder, doc_id=doc_id or None, release=release or None, product=products[0] if products else None, include_superseded=include_superseded, limit=limit
             )
@@ -488,33 +507,32 @@ class RulesService:
     def validate_metadata(self, content: str, kind: str, product: str | None = None) -> dict:
         if not content or not content.strip():
             raise ToolError("content must not be empty")
-        if kind == PCF:
-            return self._validate_pcf(content, product)
-        studio = self._studio()
-        if not studio.get("schemas") or not isinstance(studio["schemas"], dict):
-            raise ToolError(MISSING_SCHEMAS.format(version=studio.get("version"), library=self.library))
+        schema = self._pcf_schema(product) if kind == PCF else self._studio_schema(kind)
         try:
-            result = validate_metadata(studio_schemas_dir(self.library, studio["version"]), content, kind, recorded=studio["schemas"])
+            return validate_imported(schema, content)
         except MissingSchemaError as exc:
             raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
         except RulesError as exc:
             raise ToolError(str(exc)) from None
-        return {"version": studio["version"], **result}
 
-    def _validate_pcf(self, content: str, product: str | None) -> dict:
+    def _studio_schema(self, kind: str) -> ImportedSchema:
+        studio = self._read("studio", "Guidewire Studio")
         try:
-            schema = pcf_schema(self.library, product)
+            return studio_metadata_schema(self.library, studio, kind)
+        except NoStudioRulesetError:
+            raise ToolError(MISSING_STUDIO_RULESET.format(library=self.library)) from None
+        except NoStudioSchemasError as exc:
+            raise ToolError(MISSING_SCHEMAS.format(version=exc.version, library=self.library)) from None
+        except RulesError as exc:
+            raise ToolError(str(exc)) from None
+
+    def _pcf_schema(self, product: str | None) -> ImportedSchema:
+        try:
+            return pcf_metadata_schema(self.library, product)
+        except NoPcfSchemaError:
+            raise ToolError(MISSING_PCF_SCHEMA.format(library=self.library)) from None
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from None
-        if schema is None:
-            raise ToolError(MISSING_PCF_SCHEMA.format(library=self.library))
-        try:
-            result = validate_metadata(schema["path"], content, PCF, recorded={METADATA_SCHEMAS[PCF]: schema.get("sha256")})
-        except MissingSchemaError as exc:
-            raise ToolError(MISSING_SCHEMA_FILE.format(error=exc)) from None
-        except RulesError as exc:
-            raise ToolError(str(exc)) from None
-        return {"product": schema["product"], **result}
 
     def lookup_internal_api(self, symbol: str) -> dict:
         if not symbol or not symbol.strip():

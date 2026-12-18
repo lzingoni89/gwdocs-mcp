@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from contextlib import closing
@@ -44,10 +45,15 @@ from gwdocs.registry import (
 )
 from gwdocs.rules import (
     METADATA_KINDS,
+    METADATA_SCHEMAS,
     PCF,
     SOURCE_LANGUAGES,
     STUDIO_SOURCE_LANGUAGES,
+    ImportedSchema,
     MissingSchemaError,
+    NoPcfSchemaError,
+    NoStudioRulesetError,
+    NoStudioSchemasError,
     check_all,
     current_ruleset,
     import_plugin,
@@ -56,10 +62,10 @@ from gwdocs.rules import (
     list_pcf_schemas,
     list_rulesets,
     metadata_kind,
-    pcf_schema,
+    pcf_metadata_schema,
     ruleset_language,
-    studio_schemas_dir,
-    validate_metadata,
+    studio_metadata_schema,
+    validate_imported,
 )
 
 SNIPPET_CHARS = 300
@@ -184,6 +190,16 @@ def _pages(text: str) -> list[int]:
     if not pages or pages[0] < 1:
         raise argparse.ArgumentTypeError("pages are 1-based numbers")
     return pages
+
+
+def _limit(text: str) -> int:
+    try:
+        limit = int(text)
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number of 1 or more, got {text!r}")
+    return limit
 
 
 def _flatten(prefix: str, value) -> list[tuple[str, str]]:
@@ -453,7 +469,7 @@ def cmd_rules_import(args) -> int:
         f" warnings={len(ruleset['warnings'])}"
     )
     if result.get("pcf"):
-        print(f"pcf/{result['pcf']['schema']['product']}  {result['pcf']['status']}  schema={PCF_SCHEMA}")
+        print(f"pcf/{result['pcf']['schema']['product']}  {result['pcf']['status']}  schema={METADATA_SCHEMAS[PCF]}")
     return 0
 
 
@@ -502,18 +518,22 @@ def cmd_rules_check(args) -> int:
 
 
 IMPORT_AGAIN = "import the application directory again with `gwdocs rules import <application directory>`"
-PCF_SCHEMA = "pcf.xsd"
+
+
+def _validate_file(schema: ImportedSchema, path: Path) -> dict:
+    try:
+        return validate_imported(schema, path.read_bytes())
+    except MissingSchemaError as exc:
+        raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
 
 
 def _validate_pcf(args, path: Path, library: Path) -> tuple[dict, str]:
-    schema = pcf_schema(library, args.product)
-    if schema is None:
-        raise CommandError(f"no PCF schema imported into {library}; import an application directory with `gwdocs rules import <application directory>`")
     try:
-        validation = validate_metadata(schema["path"], path.read_bytes(), PCF, recorded={PCF_SCHEMA: schema.get("sha256")})
-    except MissingSchemaError as exc:
-        raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
-    return {"product": schema["product"], **validation}, " ".join(str(part) for part in (schema["product"], schema.get("app_version")) if part)
+        schema = pcf_metadata_schema(library, args.product)
+    except NoPcfSchemaError:
+        raise CommandError(f"no PCF schema imported into {library}; import an application directory with `gwdocs rules import <application directory>`") from None
+    result = _validate_file(schema, path)
+    return result, " ".join(str(part) for part in (result["product"], schema.origin.get("app_version")) if part)
 
 
 def cmd_rules_validate(args) -> int:
@@ -541,15 +561,13 @@ def cmd_rules_validate(args) -> int:
 
 def _validate_studio_metadata(path: Path, library: Path, kind: str) -> dict:
     studio = current_ruleset(library, "studio")
-    if studio is None:
-        raise CommandError(f"no Guidewire Studio ruleset imported into {library}; import one with `gwdocs rules import <application directory>`")
-    if not studio.get("schemas") or not isinstance(studio["schemas"], dict):
-        raise CommandError(f"the Guidewire Studio ruleset {studio.get('version')} has no metadata schemas; {IMPORT_AGAIN}")
     try:
-        validation = validate_metadata(studio_schemas_dir(library, studio["version"]), path.read_bytes(), kind, recorded=studio["schemas"])
-    except MissingSchemaError as exc:
-        raise CommandError(f"{exc}; {IMPORT_AGAIN}") from None
-    return {"version": studio["version"], **validation}
+        schema = studio_metadata_schema(library, studio, kind)
+    except NoStudioRulesetError:
+        raise CommandError(f"no Guidewire Studio ruleset imported into {library}; import one with `gwdocs rules import <application directory>`") from None
+    except NoStudioSchemasError as exc:
+        raise CommandError(f"the Guidewire Studio ruleset {exc.version} has no metadata schemas; {IMPORT_AGAIN}") from None
+    return _validate_file(schema, path)
 
 
 # --- parser --------------------------------------------------------------------------------------
@@ -597,7 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--release", metavar="R", help="only this release, e.g. 2024.11")
     p.add_argument("--product", metavar="P", help="only versions tagged with this product")
     p.add_argument("--all-versions", action="store_true", help="include superseded versions")
-    p.add_argument("--limit", type=int, default=8, metavar="N", help="number of results (default 8)")
+    p.add_argument("--limit", type=_limit, default=8, metavar="N", help="number of results, 1 or more (default 8)")
     p.add_argument("--json", action="store_true", help="print JSON with full chunk texts")
 
     p = command("section", cmd_section, "Print a section as markdown.")
@@ -716,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
     try:
         return args.func(args)
-    except (CommandError, KeyError, ValueError, OSError, SearchIndexError) as exc:
+    except (CommandError, KeyError, ValueError, OSError, SearchIndexError, sqlite3.Error) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"error: {message}", file=sys.stderr)
         return 1
