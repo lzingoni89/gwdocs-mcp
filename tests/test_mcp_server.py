@@ -1154,3 +1154,116 @@ async def test_validate_metadata_entity_and_typelist_ignore_the_product(pcf_libr
             named = await client.call_tool("validate_metadata", {**arguments, "product": "Nowhere"})
             assert plain.content[0].text == named.content[0].text
         assert payload(plain) == {"version": "7.7.7", "schema": "datamodel.xsd", "valid": False, "errors": ENTITY_ERRORS}
+
+
+def test_first_search_without_vectors_loads_the_embedder_once_under_the_lock(tmp_path):
+    path = tmp_path / "empty.sqlite"
+    open_index(path).close()
+    calls = []
+
+    class Traced(FakeEmbedder):
+        def embed_query(self, text):
+            assert service._embed_lock.locked()
+            calls.append(text)
+            return super().embed_query(text)
+
+    service = mcp_server.DocsService(path, Traced)
+    before = hashlib.sha256(path.read_bytes()).digest()
+    with pytest.raises(mcp_server.ToolError, match="^query must not be empty$"):
+        service.search_docs("  ")
+    assert hashlib.sha256(path.read_bytes()).digest() == before
+    assert calls == []
+    assert service.search_docs("no vectors")["hits"] == []
+    assert calls == ["warm up"]
+    service.warm_up()
+    assert calls == ["warm up"]
+
+
+def test_concurrent_searches_run_their_sql_on_separate_connections_without_the_embed_lock(index_file, monkeypatch):
+    seen, sql, calls = [], [], []
+    connect = mcp_server.connect
+    barrier = threading.Barrier(2)
+    owner = threading.local()
+
+    class Guard:
+        lock = threading.Lock()
+
+        def __enter__(self):
+            assert not getattr(owner, "held", False)
+            assert self.lock.acquire(timeout=THREAD_WAIT)
+            owner.held = True
+
+        def __exit__(self, *args):
+            owner.held = False
+            self.lock.release()
+
+    class Checked:
+        def __init__(self):
+            assert owner.held
+            self.fake = FakeEmbedder()
+
+        @property
+        def dim(self):
+            assert owner.held
+            return self.fake.dim
+
+        @property
+        def model_id(self):
+            assert owner.held
+            return self.fake.model_id
+
+        def embed_query(self, text):
+            assert owner.held
+            calls.append(text)
+            return self.fake.embed_query(text)
+
+    def traced(path):
+        conn = connect(path)
+        seen.append(conn)
+
+        def trace(statement):
+            sql.append((statement, getattr(owner, "held", False)))
+            if "FROM chunks_fts f" in statement:
+                try:
+                    barrier.wait(THREAD_WAIT)
+                except threading.BrokenBarrierError:
+                    pass
+
+        conn.set_trace_callback(trace)
+        return conn
+
+    service = mcp_server.DocsService(index_file, Checked)
+    service._embed_lock = Guard()
+    results = {}
+    monkeypatch.setattr(mcp_server, "connect", traced)
+    queries = ["Camel routes", "allowOverwrite"]
+    threads = [start_search(service, query, results) for query in queries]
+    for thread in threads:
+        thread.join(3 * THREAD_WAIT)
+        assert not thread.is_alive()
+    assert not barrier.broken
+    assert len(seen) == 2 and seen[0] is not seen[1]
+    assert sum("FROM chunks_fts f" in statement for statement, _ in sql) == 2
+    assert not any(held for _, held in sql)
+    assert calls[0] == "warm up" and sorted(calls[1:]) == sorted(queries)
+    assert all(results[query]["hits"] for query in queries)
+
+
+def test_a_failing_query_embedding_releases_the_embed_lock(index_file):
+    class FailOnce(FakeEmbedder):
+        def embed_query(self, text):
+            if text == "reject me":
+                raise ValueError("cannot encode")
+            return super().embed_query(text)
+
+    service = mcp_server.DocsService(index_file, FailOnce)
+    before = hashlib.sha256(index_file.read_bytes()).digest()
+    with pytest.raises(ValueError, match="^cannot encode$"):
+        service.search_docs("reject me")
+    assert hashlib.sha256(index_file.read_bytes()).digest() == before
+    assert not service._embed_lock.locked()
+    results = {}
+    thread = start_search(service, "Camel routes", results)
+    thread.join(2 * THREAD_WAIT)
+    assert not thread.is_alive()
+    assert results["Camel routes"]["hits"]

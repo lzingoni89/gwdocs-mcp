@@ -22,6 +22,7 @@ Small fixes with tests first; the concurrency change (T5) gets its own commit an
 - [x] T3 (S9, S10, S11) inline — subsections documentation, skill line, spike removal. Commit: 3b26166
 - [x] T4 (S4, S5, S6) worker, after T1 and T5 — regex cache and rules module boundaries, no behaviour change. Commit: a18a4e9
 - [x] T5 (S7) worker — narrow `_embed_lock` in `DocsService.search_docs`. Risk item 4 (concurrency): own commit, independent verifier. Commit: 504625a
+- [x] T6 (S7) inline — deterministic lock tests answering R3-001. Commit: this one
 
 ## Log
 - L1 (user, 2026-12-18): "avancemos con los hallazgos de la auditoría"
@@ -36,3 +37,5 @@ Small fixes with tests first; the concurrency change (T5) gets its own commit an
 - L10 (native review, Risk item 4): committed range 43eb4a4..504625a (2 paths, 162 lines), lenses resilience and reliability, lineage `review-abf6508f1260b603`, approved and acknowledged. One non-blocking finding, R3-001 (reliability, SUGGESTION, `tests/test_mcp_server.py:301`): the 50 ms window of L9. Left as later work.
 - L11 (evidence, T4, a18a4e9): `functools.cache` on `_template_regex` (RED: 1200 compilations for two lookups over 600 templates, now 600); `rules/source.py` holds `blank`, `mask`, `closing_index`, `make_finding` (bodies AST-equal to 504625a); `rules/validation.py` holds the schema lookup and validation with one error class per missing-schema case, and `cli.PCF_SCHEMA` is gone. Six message cases without a test were pinned on the old code first and still pass. Parent run on the result: `ruff check` clean, `ruff format --check` 68 files, fast suite 498 passed / 14 skipped / 4 deselected, slow suite 2 passed / 2 skipped.
 - L12 (slice boundary): the branch holds about 500 authored lines before T4, past the ~400-line slice; the delivery shape is the user's choice when publishing.
+- L13 (user answers, 2026-12-18): delivery "Un solo PR (recomendado)"; the 50 ms test "Sí, endurecerlo ahora (recomendado)". T6 added.
+- L14 (evidence, T6): three tests from the verifier's probes in `tests/test_mcp_server.py`: the embedder asserts the lock is held on every member while two searches meet inside the full-text statement on separate connections with the lock free; the first search without vectors loads the model once under the lock; a failing embedding releases the lock. With the lock removed from `_LockedEmbedder.embed_query` in the working tree the first one failed 3 of 3 runs; restored, the three pass repeatedly. Fast suite 501 passed / 14 skipped / 4 deselected; `ruff check` and `ruff format --check` clean.
