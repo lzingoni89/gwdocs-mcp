@@ -4,11 +4,13 @@
                                 "etags": {"<site url>": "<ETag of the PDF last imported from it>"}}}}
 
 `status` is `proposed`, `ambiguous` (with `candidates`), `unmatched` or `confirmed`; only confirmed links are
-updated. The file may be edited by hand: a confirmed entry needs `url` and `pdf`.
+updated. The file may be edited by hand: a confirmed entry needs `url` (a relative site path) and `pdf` (a single
+file name ending in `.pdf`, the name the download is written under), and `etags` maps URLs to ETag strings.
 """
 
 import json
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from gwdocs.registry import _write_atomic
 
@@ -38,13 +40,44 @@ def write_links(library: Path, links: dict[str, dict]) -> None:
     _write_atomic(path, json.dumps({"documents": dict(sorted(links.items()))}, ensure_ascii=False, indent=2))
 
 
+_RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f"lpt{n}" for n in range(10))})
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def is_pdf_name(name) -> bool:
+    """A single file name ending in `.pdf`: no folder, drive, `..`, control character or Windows device name."""
+    if not isinstance(name, str) or _CONTROL.search(name) or any(char in name for char in '/\\:*?"<>|'):
+        return False
+    if name != name.strip() or name.endswith(".") or PurePosixPath(name).name != name or PureWindowsPath(name).name != name:
+        return False
+    stem = name[: -len(".pdf")]
+    return name.casefold().endswith(".pdf") and stem.strip(".") != "" and stem.split(".")[0].casefold() not in _RESERVED
+
+
+def is_site_path(url) -> bool:
+    """A document URL relative to the site, as the catalogue stores it: no scheme, host, `..` segment or backslash."""
+    if not isinstance(url, str) or not url or url != url.strip() or _CONTROL.search(url):
+        return False
+    if "\\" in url or ":" in url or url.startswith("/"):
+        return False
+    return all(segment not in ("", ".", "..") for segment in url.rstrip("/").split("/"))
+
+
 def confirmed_links(links: dict[str, dict]) -> dict[str, dict]:
-    """The confirmed entries; one without a `url` or a `pdf` is an error, since it cannot be updated."""
+    """The confirmed entries; one that cannot be updated safely is an error naming the document."""
     result = {}
     for doc_id, entry in sorted(links.items()):
         if entry.get("status") != CONFIRMED:
             continue
+        where = f"{LINKS_FILE}: the confirmed link of {doc_id}"
         if not entry.get("url") or not entry.get("pdf"):
-            raise ValueError(f"{LINKS_FILE}: the confirmed link of {doc_id} needs `url` and `pdf`")
+            raise ValueError(f"{where} needs `url` and `pdf`")
+        if not is_site_path(entry["url"]):
+            raise ValueError(f"{where} has an invalid `url` {entry['url']!r}: expected a relative site path such as cloud/is/202607/configpc")
+        if not is_pdf_name(entry["pdf"]):
+            raise ValueError(f"{where} has an invalid `pdf` {entry['pdf']!r}: expected a single file name ending in .pdf")
+        etags = entry.get("etags", {})
+        if not isinstance(etags, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in etags.items()):
+            raise ValueError(f"{where} has invalid `etags` {etags!r}: expected an object of ETag strings by URL")
         result[doc_id] = entry
     return result

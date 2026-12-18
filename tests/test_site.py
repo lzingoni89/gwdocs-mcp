@@ -20,7 +20,7 @@ from gwdocs.site.catalogue import (
     title_key,
 )
 from gwdocs.site.links import LINKS_FILE, confirmed_links, read_links, write_links
-from gwdocs.site.session import PASSWORD_ENV, USER_ENV, SiteError, SiteSession, credentials, scrub
+from gwdocs.site.session import PASSWORD_ENV, USER_ENV, SiteError, SiteSession, _login, credentials, scrub
 
 PUBLISHED = "Fri, 31 Jul 2026 10:00:00 GMT"
 OLDER = "Mon, 02 Mar 2026 10:00:00 GMT"
@@ -240,12 +240,13 @@ class FakeResponse:
 
 
 class FakeRequest:
-    """Playwright's request context: answers by URL and records what was asked."""
+    """Playwright's request context: answers by URL and records what was asked; redirects must never be followed."""
 
     def __init__(self, answers: dict[str, FakeResponse]):
         self.answers, self.calls = answers, []
 
-    def get(self, url, headers=None):
+    def get(self, url, headers=None, max_redirects=None):
+        assert max_redirects == 0, f"{url} requested with max_redirects={max_redirects!r}"
         self.calls.append((url, headers))
         if url not in self.answers:
             raise ConnectionError(f"net::ERR_FAILED at {url}")
@@ -348,3 +349,191 @@ def test_pdf_info_is_an_error_when_the_request_fails(status):
     request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, status=status, body=b"busy")})
     with pytest.raises(SiteError, match=f"HTTP {status}"):
         SiteSession(request).pdf_info("cloud/a", "A.pdf")
+
+
+# --- T7: links file validation -----------------------------------------------------------------------
+
+UNSAFE_PDFS = [
+    "../../outside.pdf",
+    "..\\outside.pdf",
+    "sub/A.pdf",
+    "/tmp/outside.pdf",
+    "C:\\Temp\\outside.pdf",
+    "C:outside.pdf",
+    "\\\\server\\share\\outside.pdf",
+    "A.txt",
+    "..",
+    ".pdf",
+    " ",
+    "A.pdf\x00.pdf",
+    ["A.pdf"],
+    3,
+]
+UNSAFE_URLS = ["https://docs.guidewire.com/cloud/a", "//evil.example/cloud/a", "/cloud/a", "cloud/../../a", "..", "cloud\\a", "c:/cloud/a", ["cloud/a"], 3]
+
+
+@pytest.mark.parametrize("pdf", UNSAFE_PDFS)
+def test_a_confirmed_link_whose_pdf_is_not_a_single_pdf_file_name_is_an_error(pdf):
+    with pytest.raises(ValueError) as error:
+        confirmed_links({"a-doc": {"status": "confirmed", "url": "cloud/a", "pdf": pdf}})
+    assert str(error.value) == f"{LINKS_FILE}: the confirmed link of a-doc has an invalid `pdf` {pdf!r}: expected a single file name ending in .pdf"
+
+
+@pytest.mark.parametrize("url", UNSAFE_URLS)
+def test_a_confirmed_link_whose_url_is_not_a_relative_site_path_is_an_error(url):
+    with pytest.raises(ValueError) as error:
+        confirmed_links({"a-doc": {"status": "confirmed", "url": url, "pdf": "A.pdf"}})
+    assert str(error.value) == f"{LINKS_FILE}: the confirmed link of a-doc has an invalid `url` {url!r}: expected a relative site path such as cloud/is/202607/configpc"
+
+
+@pytest.mark.parametrize("etags", [[], "x", {"cloud/a": 1}, {"cloud/a": None}, {"cloud/a": ["1"]}])
+def test_a_confirmed_link_whose_etags_are_not_strings_by_url_is_an_error(etags):
+    with pytest.raises(ValueError) as error:
+        confirmed_links({"a-doc": {"status": "confirmed", "url": "cloud/a", "pdf": "A.pdf", "etags": etags}})
+    assert str(error.value) == f"{LINKS_FILE}: the confirmed link of a-doc has invalid `etags` {etags!r}: expected an object of ETag strings by URL"
+
+
+def test_a_confirmed_link_keeps_safe_names_and_paths():
+    entry = {"status": "confirmed", "url": "cloud/is/202607/configpc", "pdf": "Config PC..v2.PDF", "etags": {"cloud/is/202607/configpc": '"1"'}}
+    assert confirmed_links({"a-doc": entry}) == {"a-doc": entry}
+
+
+# --- T7: credentials in messages ---------------------------------------------------------------------
+
+USER, PASSWORD = "jdoe@example.com", "Tr0ub4dor&3xyz"
+
+
+class FakeTimeout(Exception):
+    pass
+
+
+class FakePage:
+    """The login page: a password field or not, and a login that never returns to the site."""
+
+    def __init__(self, url: str, body: str = "", password_field: bool = True):
+        self.url, self.body, self.password_field, self.filled = url, body, password_field, []
+
+    def goto(self, url, wait_until=None):
+        pass
+
+    def wait_for_selector(self, selector, state=None, timeout=None):
+        if not self.password_field:
+            raise FakeTimeout()
+
+    def locator(self, selector):
+        return self
+
+    @property
+    def first(self):
+        return self
+
+    def fill(self, text):
+        self.filled.append(text)
+
+    def press(self, key):
+        pass
+
+    def wait_for_url(self, pattern, timeout=None):
+        raise FakeTimeout()
+
+    def inner_text(self, selector):
+        return self.body
+
+
+def login_error(page: FakePage) -> str:
+    with pytest.raises(SiteError) as error:
+        _login(page, USER, PASSWORD, 1000, FakeTimeout)
+    return str(error.value)
+
+
+def test_a_failed_login_never_shows_the_start_of_a_password_crossing_the_cut():
+    message = login_error(FakePage("https://community.guidewire.com/s/login/", body="x" * 195 + " " + PASSWORD + " was rejected"))
+    assert message.startswith("the login did not complete (at community.guidewire.com/s/login/): ")
+    assert PASSWORD[:4] not in message and "<red" in message
+
+
+@pytest.mark.parametrize("user_in_path", [USER, "jdoe%40example.com", "JDOE@EXAMPLE.COM"])
+@pytest.mark.parametrize("password_field", [True, False])
+def test_a_failed_login_hides_the_user_in_the_page_address(user_in_path, password_field):
+    message = login_error(FakePage(f"https://community.guidewire.com/s/login/{user_in_path}/x?un=other", body="Wrong password", password_field=password_field))
+    assert "jdoe" not in message.casefold() and "community.guidewire.com/s/login/<redacted>/x" in message
+
+
+def secret_session(answers: dict[str, FakeResponse]) -> SiteSession:
+    return SiteSession(FakeRequest(answers), errors=(ConnectionError,), secrets=(USER, PASSWORD))
+
+
+USER_JSON = "https://docs.guidewire.com/people/jdoe@example.com/info"
+USER_PDF = "https://docs.guidewire.com/cloud/jdoe%40example.com/pdf/A.pdf"
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (FakeResponse(USER_JSON, status=500), "docs.guidewire.com/people/<redacted>/info: HTTP 500"),
+        (FakeResponse(USER_JSON, body=b"<html>"), "docs.guidewire.com/people/<redacted>/info: the answer is not JSON"),
+    ],
+)
+def test_session_json_errors_hide_the_credentials_in_the_address(answer, expected):
+    with pytest.raises(SiteError) as error:
+        secret_session({USER_JSON: answer}).json("/people/jdoe@example.com/info")
+    assert str(error.value) == expected
+
+
+def test_session_request_failures_hide_the_credentials_in_the_address_and_the_error():
+    with pytest.raises(SiteError) as error:
+        secret_session({}).json("/people/jdoe@example.com/info")
+    assert "jdoe" not in str(error.value) and str(error.value).startswith("docs.guidewire.com/people/<redacted>/info: net::ERR_FAILED")
+
+
+def test_pdf_info_and_download_errors_hide_the_credentials_in_the_address(tmp_path):
+    with pytest.raises(SiteError) as error:
+        secret_session({USER_PDF: FakeResponse(USER_PDF, status=503)}).pdf_info("cloud/jdoe@example.com", "A.pdf")
+    assert str(error.value) == "docs.guidewire.com/cloud/<redacted>/pdf/A.pdf: HTTP 503"
+    with pytest.raises(SiteError) as error:
+        secret_session({USER_PDF: FakeResponse(USER_PDF, body=b"<html>")}).download(PdfInfo(USER_PDF, "", ""), tmp_path / "A.pdf")
+    assert str(error.value) == "docs.guidewire.com/cloud/<redacted>/pdf/A.pdf: not a PDF (HTTP 200)"
+
+
+# --- T7: redirects -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_is_never_followed_and_is_an_error(tmp_path, status):
+    answer = FakeResponse(PDF_URL, status=status, body=b"%PDF-1.7", headers={"location": "https://evil.example/A.pdf"})
+    session = SiteSession(FakeRequest({PDF_URL: answer, "https://docs.guidewire.com/userInformation": answer}))
+    redirect = rf"HTTP {status} \(redirect not followed\)$"
+    with pytest.raises(SiteError, match=r"^docs\.guidewire\.com/cloud/a/pdf/A\.pdf: " + redirect):
+        session.pdf_info("cloud/a", "A.pdf")
+    with pytest.raises(SiteError, match=r"^docs\.guidewire\.com/cloud/a/pdf/A\.pdf: " + redirect):
+        session.download(PdfInfo(PDF_URL, '"abc"', PUBLISHED), tmp_path / "A.pdf")
+    with pytest.raises(SiteError, match=redirect):
+        session.json("/userInformation")
+    assert not (tmp_path / "A.pdf").exists()
+
+
+# --- T7: ETag seeding and empty validators -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("release", ["", "Latest", None])
+def test_propose_records_no_etag_when_the_library_release_is_unknown(release):
+    proposal = propose(library_doc(release=release), [site_doc("cloud/a")], serving({"cloud/a": PUBLISHED}))
+    assert proposal["status"] == "proposed" and proposal["url"] == "cloud/a" and proposal["etags"] == {}
+
+
+def test_pdf_info_without_etag_or_last_modified_has_an_empty_validator():
+    request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, status=206, body=b"%PDF-1.7", headers={"content-type": "application/pdf"})})
+    assert SiteSession(request).pdf_info("cloud/a", "A.pdf") == PdfInfo(url=PDF_URL, etag="", last_modified="")
+
+
+@pytest.mark.parametrize("location", ["/cloud/a", "/cloud/a/", "https://docs.guidewire.com/cloud/a"])
+def test_pdf_info_is_none_when_the_site_redirects_the_pdf_to_its_document(location):
+    answer = FakeResponse(PDF_URL, status=302, body=b"Found", headers={"location": location})
+    assert SiteSession(FakeRequest({PDF_URL: answer})).pdf_info("cloud/a", "A.pdf") is None
+
+
+@pytest.mark.parametrize("location", ["/cloud/b", "/gw-login?redirectTo=/cloud/a", "//evil.example/cloud/a", ""])
+def test_pdf_info_is_an_error_when_the_redirect_goes_elsewhere(location):
+    answer = FakeResponse(PDF_URL, status=302, body=b"Found", headers={"location": location})
+    with pytest.raises(SiteError, match=r"HTTP 302 \(redirect not followed\)$"):
+        SiteSession(FakeRequest({PDF_URL: answer})).pdf_info("cloud/a", "A.pdf")

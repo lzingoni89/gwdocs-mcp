@@ -89,18 +89,28 @@ no second factor) is implemented.
 `site link` logs in once and, for each library document whose link is not confirmed yet, looks for an English site
 document with the same title words ("Guide", "Guidewire" and "InsuranceSuite" do not count) that serves a PDF named
 like the one the library was built from; several candidates are narrowed by the release (`2026.07.0` is `2026.07` on
-the site) and then by the publication date equal to the library revision. It stores the result in
+the site) and then by the publication date equal to the library revision. When the library release is known, is one
+of the site document's versions and its publication date equals the library revision, the proposal records the PDF's
+`ETag`, since the library already holds that PDF; otherwise (no release, or `Latest`) it records none, and the first
+`site update` downloads the PDF and lets its SHA-256 decide whether it is new. It stores the result in
 `library/site-links.json` and prints one row per document: `proposed`, `ambiguous` (with its candidates below it),
-`unmatched` or `confirmed`. Review the file once: `site confirm` accepts the proposed links, and `site confirm <doc_id>
---url <url>` picks the site document of an ambiguous or unmatched one. The file can also be edited by hand; a
-`confirmed` entry needs `url` (the document URL as the site lists it, e.g. `cloud/is/202607/configpc`) and `pdf`.
+`unmatched` or `confirmed`. Review the file once: `site confirm` accepts the proposed links of the documents in the
+library (or of the named DOC_IDs), and `site confirm <doc_id> --url <url>` picks the site document of an ambiguous or
+unmatched one. The file can also be edited by hand; a `confirmed` entry needs `url` (the document URL as the site
+lists it, e.g. `cloud/is/202607/configpc`: a relative path without a scheme, a leading `/`, a `..` segment or a
+backslash) and `pdf` (a single file name ending in `.pdf`, without a folder or a drive), and `etags` maps URLs to
+ETag strings; `site update` refuses a file that breaks these rules before logging in.
 
 `site update` logs in once and checks, for every confirmed link, the PDF of the linked document and of the newest
 release of that document on the site. A PDF whose `ETag` differs from the one stored in `etags` for that URL is
 downloaded into a temporary folder outside the library and ingested (the linked release first, so the newest is the
 current version); a PDF already in the library is still skipped by its SHA-256. The `ETag` is stored only when the
-ingest succeeded. A document the site does not serve is reported and the others still update; the command then exits
-1. A new release is a full conversion (about 3 s per page), so one run can take hours: run `--dry-run` first, and
+ingest succeeded, and only if the link still names the same `url` and `pdf` after the ingest, so a link confirmed or
+changed while the command ran is kept. A confirmed link of a document no longer in the library is skipped with a
+note. Redirects are not followed: a redirecting answer is an error, except the redirect back to the document, which is
+how the site answers for a PDF it does not have. A PDF the site does not serve or fails to send is
+reported, and the PDFs already downloaded (of that document too) and the other documents still update; the command
+then exits 1. A new release is a full conversion (about 3 s per page), so one run can take hours: run `--dry-run` first, and
 schedule the command with the Windows Task Scheduler if wanted.
 
 The downloaded PDFs and the library hold licensed Guidewire content: automated download depends on the terms of your

@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, quote_plus, urljoin, urlsplit
 
 from gwdocs.site.catalogue import SITE, PdfInfo, pdf_url
 
@@ -37,23 +37,31 @@ def credentials(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
 
 
 def scrub(text: str, secrets: tuple[str, ...]) -> str:
-    """`text` without the credentials, for messages built from what a page or a browser said."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "<redacted>")
+    """`text` without the credentials, in any letter case and as written in a URL, for messages built from what a
+    page, a browser or an address said."""
+    forms = {form for secret in secrets if secret for form in (secret, quote(secret, safe=""), quote(secret), quote_plus(secret))}
+    for form in sorted(forms, key=len, reverse=True):
+        text = re.sub(re.escape(form), "<redacted>", text, flags=re.IGNORECASE)
     return text
 
 
-def _bare(url: str) -> str:
+def _bare(url: str, secrets: tuple[str, ...] = ()) -> str:
+    """Host and path of `url` without its query and without the credentials."""
     parts = urlsplit(url)
-    return f"{parts.netloc}{parts.path}"
+    return scrub(f"{parts.netloc}{parts.path}", secrets)
+
+
+def _status_error(where: str, status: int) -> SiteError:
+    if 300 <= status < 400:
+        return SiteError(f"{where}: HTTP {status} (redirect not followed)")
+    return SiteError(f"{where}: HTTP {status}")
 
 
 class SiteSession:
     """Requests with the session's cookies. `request` is Playwright's request context (tests pass a fake).
 
     A request failing with one of `errors` is a `SiteError` about that URL, so the caller can go on with the
-    other documents.
+    other documents. Redirects are never followed: a 3xx answer is an error. Messages never carry the credentials.
     """
 
     def __init__(self, request, errors: tuple[type[BaseException], ...] = (), secrets: tuple[str, ...] = ()):
@@ -61,40 +69,47 @@ class SiteSession:
         self._errors = errors
         self._secrets = secrets
 
+    def _where(self, url: str) -> str:
+        return _bare(url, self._secrets)
+
     def _call(self, url: str, action):
         try:
             return action()
         except self._errors as exc:
             first_line = (str(exc).splitlines() or [type(exc).__name__])[0]
-            raise SiteError(f"{_bare(url)}: {scrub(first_line, self._secrets)}") from None
+            raise SiteError(f"{self._where(url)}: {scrub(first_line, self._secrets)}") from None
 
     def _get(self, url: str, headers: dict | None = None):
-        return self._call(url, lambda: self._request.get(url, headers=headers))
+        return self._call(url, lambda: self._request.get(url, headers=headers, max_redirects=0))
 
     def json(self, path: str):
         url = urljoin(SITE, path)
         response = self._get(url)
         if response.status != 200:
-            raise SiteError(f"{_bare(response.url)}: HTTP {response.status}")
+            raise _status_error(self._where(response.url), response.status)
         try:
             return self._call(url, response.json)
         except SiteError:
             raise
         except Exception:
-            raise SiteError(f"{_bare(response.url)}: the answer is not JSON") from None
+            raise SiteError(f"{self._where(response.url)}: the answer is not JSON") from None
 
     def pdf_info(self, doc_url: str, name: str) -> PdfInfo | None:
         """The PDF `name` of the document at `doc_url`, or None when the site serves no PDF there.
 
-        No PDF is a 404 or the site's HTML shell; any other status is an error, so a refused or failed request
-        is never taken for a missing document.
+        No PDF is a 404, the site's HTML shell, or a redirect back to the document itself, which is how the site
+        answers for a PDF it does not have. Any other status or redirect is an error, so a refused or failed
+        request is never taken for a missing document.
         """
         url = pdf_url(doc_url, name)
         response = self._get(url, headers={"Range": "bytes=0-1023"})
         if response.status == 404:
             return None
+        location = response.headers.get("location", "") if 300 <= response.status < 400 else ""
+        if location and urljoin(url, location).rstrip("/") == f"{SITE}/{quote(doc_url.strip('/'))}":
+            return None
         if response.status not in (200, 206):
-            raise SiteError(f"{_bare(url)}: HTTP {response.status}")
+            raise _status_error(self._where(url), response.status)
         if not self._call(url, response.body).startswith(PDF_MAGIC):
             return None
         headers = response.headers
@@ -104,9 +119,11 @@ class SiteSession:
     def download(self, info: PdfInfo, target: Path) -> int:
         """Write the PDF to `target` and return its size; anything that is not a PDF is an error."""
         response = self._get(info.url)
+        if 300 <= response.status < 400:
+            raise _status_error(self._where(info.url), response.status)
         body = self._call(info.url, response.body) if response.status == 200 else b""
         if not body.startswith(PDF_MAGIC):
-            raise SiteError(f"{_bare(info.url)}: not a PDF (HTTP {response.status})")
+            raise SiteError(f"{self._where(info.url)}: not a PDF (HTTP {response.status})")
         target = Path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
@@ -114,11 +131,12 @@ class SiteSession:
 
 
 def _login(page, user: str, password: str, timeout_ms: float, timeout_error) -> None:
+    secrets = (user, password)
     page.goto(f"{SITE}{LOGIN_PATH}", wait_until="domcontentloaded")
     try:
         page.wait_for_selector("input[type=password]", state="visible", timeout=timeout_ms)
     except timeout_error:
-        raise SiteError(f"the login page showed no password field (at {_bare(page.url)})") from None
+        raise SiteError(f"the login page showed no password field (at {_bare(page.url, secrets)})") from None
     page.locator("input[type=email]:visible, input[type=text]:visible, input:not([type]):visible").first.fill(user)
     field = page.locator("input[type=password]:visible").first
     field.fill(password)
@@ -126,8 +144,9 @@ def _login(page, user: str, password: str, timeout_ms: float, timeout_error) -> 
     try:
         page.wait_for_url(_SITE_URL, timeout=timeout_ms)
     except timeout_error:
-        said = scrub(" ".join(page.inner_text("body").split())[:200], (user, password))
-        raise SiteError(f"the login did not complete (at {_bare(page.url)}): {said}") from None
+        said = " ".join(scrub(page.inner_text("body"), secrets).split())
+        said = scrub(said, tuple(" ".join(secret.split()) for secret in secrets))[:200]
+        raise SiteError(f"the login did not complete (at {_bare(page.url, secrets)}): {said}") from None
 
 
 @contextmanager

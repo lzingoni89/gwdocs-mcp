@@ -110,8 +110,9 @@ def propose(document: dict, site_docs: Iterable[SiteDoc], pdf_info: Callable[[st
 
     A candidate is an English site document with the same title words that serves a PDF named like the library's
     `source_file`. Several candidates are narrowed by the release and then by the publication date matching the
-    library revision. The PDF's ETag is recorded only when that date matches and the candidate is of the library's
-    release, which is when the library already holds what the site serves.
+    library revision. The PDF's ETag is recorded only when that date matches and the library's release is known and
+    is one of the candidate's versions, which is when the library already holds what the site serves; otherwise no
+    ETag is recorded, so the first update downloads the PDF and its SHA-256 decides whether it is new.
     """
     name = str(document.get("source_file") or "")
     key = title_key(str(document.get("document_name") or ""))
@@ -134,7 +135,7 @@ def propose(document: dict, site_docs: Iterable[SiteDoc], pdf_info: Callable[[st
     if len(chosen) > 1:
         return {"status": "ambiguous", "pdf": name, "candidates": [_candidate(doc) for doc, _ in chosen]}
     doc, info = chosen[0]
-    held = bool(revision) and modified_date(info.last_modified) == revision and (not release or release in doc.versions)
+    held = bool(release) and release in doc.versions and bool(revision) and modified_date(info.last_modified) == revision
     etags = {doc.url: info.etag} if held and info.etag else {}
     return {"status": "proposed", **_candidate(doc), "pdf": name, "etags": etags}
 

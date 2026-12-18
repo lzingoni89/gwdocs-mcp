@@ -218,7 +218,7 @@ def pick_samples(docs: list[dict], library: list[dict], limit: int) -> list[dict
     return list(picked.values())
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--login", choices=sorted(LOGIN_PATHS), default="customers")
     parser.add_argument("--library", type=Path, default=Path("library"))
@@ -228,9 +228,13 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--headed", action="store_true")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--inspect", nargs="+", default=[])
+    mode.add_argument("--inspect", nargs="*", default=[])
     mode.add_argument("--survey", action="store_true")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
     user = os.environ.get(USER_ENV, "")
     password = os.environ.get(PASSWORD_ENV, "")
     if not user or not password:

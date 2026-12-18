@@ -70,7 +70,7 @@ from gwdocs.rules import (
     validate_imported,
 )
 from gwdocs.site.catalogue import CATALOGUE_PATH, newest_version, parse_catalogue, propose, selectors_path, site_path
-from gwdocs.site.links import CONFIRMED, LINKS_FILE, PROPOSED, confirmed_links, read_links, write_links
+from gwdocs.site.links import CONFIRMED, LINKS_FILE, PROPOSED, confirmed_links, is_pdf_name, read_links, write_links
 from gwdocs.site.session import BROWSERS, SiteError
 
 SNIPPET_CHARS = 300
@@ -650,7 +650,7 @@ def cmd_site_confirm(args) -> int:
             raise CommandError(f"--url {args.url!r} names no document of the site")
         if not pdf:
             raise CommandError(f"{doc_id}: the library does not record the name of its PDF (source_file); set `pdf` in {LINKS_FILE}")
-        links[doc_id] = {"status": CONFIRMED, "url": url, "pdf": pdf, "etags": {}}
+        links[doc_id] = confirmed_links({doc_id: {"status": CONFIRMED, "url": url, "pdf": pdf, "etags": {}}})[doc_id]
         write_links(library, links)
         print(f"{doc_id}: confirmed {url}")
         return 0
@@ -658,7 +658,11 @@ def cmd_site_confirm(args) -> int:
         status = links.get(doc_id, {}).get("status")
         if status not in (PROPOSED, CONFIRMED):
             raise CommandError(f"{doc_id}: its link is {status or 'missing'}, not proposed; pick the site document with `gwdocs site confirm {doc_id} --url <url>`")
-    names = args.doc_ids or list(links)
+    if args.doc_ids:
+        names = args.doc_ids
+    else:  # a proposal of a document no longer in the library is left as it is
+        documents = _library_documents(library)
+        names = [doc_id for doc_id in links if doc_id in documents]
     accepted = [doc_id for doc_id in dict.fromkeys(names) if links[doc_id].get("status") == PROPOSED]
     for doc_id in accepted:
         links[doc_id] = {**links[doc_id], "status": CONFIRMED}
@@ -681,35 +685,73 @@ def _site_targets(session, doc_id: str, entry: dict, site_ids: dict[str, str]) -
     return targets
 
 
-def _site_fetch(session, doc_id: str, entry: dict, site_ids: dict[str, str], folder: Path | None) -> list[tuple[str, str, Path]]:
-    """Download what changed of one linked document into `folder` (nothing on a dry run): `(url, etag, pdf)`."""
-    etags = entry.get("etags") if isinstance(entry.get("etags"), dict) else {}
-    downloads = []
+def _download_target(folder: Path, name: str) -> Path:
+    """A new subfolder of `folder` for one download and the PDF `name` in it; a name that would leave it is an error."""
+    root = Path(folder).resolve()
+    target = (root / str(len(list(root.iterdir()))) / name).resolve() if is_pdf_name(name) else None
+    if target is None or target.parent.parent != root:
+        raise SiteError(f"{name!r} is not a file name inside the download folder")
+    target.parent.mkdir()
+    return target
+
+
+def _site_fetch(session, doc_id: str, entry: dict, site_ids: dict[str, str], folder: Path | None, downloads: list) -> int:
+    """Check each target of one linked document and download what changed into `folder` (nothing on a dry run).
+
+    A download is added to `downloads` as `(doc_id, url, etag, pdf)` once it is on disk, so a later target failing
+    does not discard it; a failing target is reported and the next one still checked. Returns the failures.
+    """
+    etags = entry.get("etags") or {}
+    failures = 0
     for url, label in _site_targets(session, doc_id, entry, site_ids):
-        info = session.pdf_info(url, entry["pdf"])
-        if info is None:
-            if label is None:
-                raise SiteError(f"{url}: the site serves no {entry['pdf']}")
-            print(f"{doc_id}  {url}  release {label} has no {entry['pdf']}", flush=True)
+        try:
+            info = session.pdf_info(url, entry["pdf"])
+            if info is None:
+                if label is None:
+                    raise SiteError(f"{url}: the site serves no {entry['pdf']}")
+                print(f"{doc_id}  {url}  release {label} has no {entry['pdf']}", flush=True)
+                continue
+            if info.etag and etags.get(url) == info.etag:  # without a validator the PDF is downloaded and its SHA-256 decides
+                print(f"{doc_id}  {url}  unchanged", flush=True)
+                continue
+            status = f"new release {label}" if label is not None and url not in etags else "changed"
+            if folder is None:
+                print(f"{doc_id}  {url}  {status}  (dry run)", flush=True)
+                continue
+            target = _download_target(folder, entry["pdf"])
+            size = session.download(info, target)
+            print(f"{doc_id}  {url}  {status}  downloaded {size} bytes", flush=True)
+            downloads.append((doc_id, url, info.etag, target))
+        except SiteError as exc:
+            print(f"error: {doc_id}: {exc}", file=sys.stderr, flush=True)
+            failures += 1
+    return failures
+
+
+def _store_etags(library: Path, used: dict[str, dict], imported: list[tuple[str, str, str]]) -> None:
+    """Store the ETag of each imported PDF in the links file as it is now, since it may have changed during the
+    ingest: only into an entry whose `url` and `pdf` are still the ones the download used."""
+    links = read_links(library)
+    changed = False
+    for doc_id, url, etag in imported:
+        entry = links.get(doc_id)
+        if entry is None or entry.get("url") != used[doc_id]["url"] or entry.get("pdf") != used[doc_id]["pdf"]:
             continue
-        if info.etag and etags.get(url) == info.etag:  # without a validator the PDF is downloaded and its SHA-256 decides
-            print(f"{doc_id}  {url}  unchanged", flush=True)
-            continue
-        status = f"new release {label}" if label is not None and url not in etags else "changed"
-        if folder is None:
-            print(f"{doc_id}  {url}  {status}  (dry run)", flush=True)
-            continue
-        target = folder / str(len(list(folder.iterdir()))) / entry["pdf"]
-        size = session.download(info, target)
-        print(f"{doc_id}  {url}  {status}  downloaded {size} bytes", flush=True)
-        downloads.append((url, info.etag, target.resolve()))
-    return downloads
+        entry["etags"] = {**(entry.get("etags") if isinstance(entry.get("etags"), dict) else {}), url: etag}
+        changed = True
+    if changed:
+        write_links(library, links)
 
 
 def cmd_site_update(args) -> int:
     library = _library(args)
-    links = read_links(library)
-    linked = confirmed_links(links)
+    linked = confirmed_links(read_links(library))
+    if linked:
+        documents = _library_documents(library)
+        for doc_id, entry in linked.items():
+            if doc_id not in documents:
+                print(f"{doc_id}  {entry['url']}  not in the library: skipped", flush=True)
+        linked = {doc_id: entry for doc_id, entry in linked.items() if doc_id in documents}
     if not linked:
         raise CommandError("no confirmed links: run `gwdocs site link` and `gwdocs site confirm` first")
     product_map = read_product_map(library)  # a malformed map fails before logging in
@@ -721,19 +763,16 @@ def cmd_site_update(args) -> int:
             site_ids = {doc.url: doc.id for doc in parse_catalogue(session.json(CATALOGUE_PATH))}
             for doc_id, entry in linked.items():
                 try:
-                    downloads += [(doc_id, url, etag, pdf) for url, etag, pdf in _site_fetch(session, doc_id, entry, site_ids, folder)]
+                    failures += _site_fetch(session, doc_id, entry, site_ids, folder, downloads)
                 except SiteError as exc:  # one document the site does not serve must not stop the others
                     print(f"error: {doc_id}: {exc}", file=sys.stderr, flush=True)
                     failures += 1
         if downloads:
             failed = set(_ingest_pdfs(library, [pdf for _, _, _, pdf in downloads], product_map))
             failures += len(failed)
-            for doc_id, url, etag, pdf in downloads:
-                if str(pdf) not in failed and etag:
-                    entry = links[doc_id]
-                    entry["etags"] = {**(entry.get("etags") if isinstance(entry.get("etags"), dict) else {}), url: etag}
-            if any(str(pdf) not in failed and etag for _, _, etag, pdf in downloads):
-                write_links(library, links)
+            imported = [(doc_id, url, etag) for doc_id, url, etag, pdf in downloads if str(pdf) not in failed and etag]
+            if imported:
+                _store_etags(library, linked, imported)
     if failures:
         print(f"{failures} failed", file=sys.stderr)
     return 1 if failures else 0
@@ -914,17 +953,19 @@ def build_parser() -> argparse.ArgumentParser:
     q = site_command(
         "confirm",
         cmd_site_confirm,
-        "Confirm the proposed links (all, or the named documents), so `site update` updates them; with --url, set the "
-        "link of one library document to that site document. Does not use the network.",
+        "Confirm the proposed links (those of every document in the library, or of the named documents), so `site "
+        "update` updates them; with --url, set the link of one library document to that site document (a relative "
+        "site path once the site address is removed). Does not use the network.",
     )
-    q.add_argument("doc_ids", nargs="*", metavar="DOC_ID", help="library documents (default: every proposed link)")
+    q.add_argument("doc_ids", nargs="*", metavar="DOC_ID", help="library documents (default: every proposed link of a document in the library)")
     q.add_argument("--url", metavar="URL", help="the site document of the one DOC_ID, e.g. https://docs.guidewire.com/cloud/is/202607/configpc")
     q = site_command(
         "update",
         cmd_site_update,
-        "For each confirmed link, download the PDF when the site published it again (its ETag changed) and the PDF of "
-        "the document's newest release, and ingest them like `gwdocs ingest` (new releases can take hours to convert). "
-        "Exits 1 when a document failed; the others still update.",
+        "For each confirmed link of a document in the library, download the PDF when the site published it again (its "
+        "ETag changed) and the PDF of the document's newest release, and ingest them like `gwdocs ingest` (new releases "
+        "can take hours to convert). The links file is checked before logging in; redirects are not followed. Exits 1 "
+        "when a PDF failed; the PDFs already downloaded and the other documents still update.",
     )
     q.add_argument("--dry-run", action="store_true", help="only report what changed; download and ingest nothing")
     q.add_argument("--browser", choices=BROWSERS, default=BROWSERS[0], help=browser_help)
