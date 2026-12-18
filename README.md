@@ -62,6 +62,50 @@ the child sections and paginates long ones).
 After upgrading gwdocs, run `gwdocs reindex` if search (or the MCP server) reports an older index format:
 it rebuilds the index from the library in place, reusing cached embeddings; no PDF is converted again.
 
+## Updating from the documentation site
+
+`gwdocs site` keeps the documents already in the library up to date from https://docs.guidewire.com: it downloads
+the PDF the site serves for each document (`<document url>/pdf/<name>.pdf`) and ingests it like `gwdocs ingest`.
+It needs the optional `site` extra (Playwright), which drives the Edge or Chrome already installed to log in; no
+browser is downloaded, and the rest of gwdocs and the MCP server do not need it:
+
+```bash
+py -m uv sync --extra dev --extra site
+```
+
+The login uses the account in two environment variables, `GWDOCS_SITE_USER` and `GWDOCS_SITE_PASSWORD`. They are read
+when a command logs in and are never written to the library, the repository or a log; the browser runs headless
+with a temporary profile, so no cookie outlives the command. Only the Customer Community login (user and password,
+no second factor) is implemented.
+
+```bash
+.venv/Scripts/gwdocs.exe site link                  # propose the site document of each library document
+.venv/Scripts/gwdocs.exe site confirm               # accept every proposed link (or name DOC_IDs)
+.venv/Scripts/gwdocs.exe site confirm <doc_id> --url https://docs.guidewire.com/<document url>
+.venv/Scripts/gwdocs.exe site update --dry-run      # report what changed, download nothing
+.venv/Scripts/gwdocs.exe site update                # download and ingest what changed
+```
+
+`site link` logs in once and, for each library document whose link is not confirmed yet, looks for an English site
+document with the same title words ("Guide", "Guidewire" and "InsuranceSuite" do not count) that serves a PDF named
+like the one the library was built from; several candidates are narrowed by the release (`2026.07.0` is `2026.07` on
+the site) and then by the publication date equal to the library revision. It stores the result in
+`library/site-links.json` and prints one row per document: `proposed`, `ambiguous` (with its candidates below it),
+`unmatched` or `confirmed`. Review the file once: `site confirm` accepts the proposed links, and `site confirm <doc_id>
+--url <url>` picks the site document of an ambiguous or unmatched one. The file can also be edited by hand; a
+`confirmed` entry needs `url` (the document URL as the site lists it, e.g. `cloud/is/202607/configpc`) and `pdf`.
+
+`site update` logs in once and checks, for every confirmed link, the PDF of the linked document and of the newest
+release of that document on the site. A PDF whose `ETag` differs from the one stored in `etags` for that URL is
+downloaded into a temporary folder outside the library and ingested (the linked release first, so the newest is the
+current version); a PDF already in the library is still skipped by its SHA-256. The `ETag` is stored only when the
+ingest succeeded. A document the site does not serve is reported and the others still update; the command then exits
+1. A new release is a full conversion (about 3 s per page), so one run can take hours: run `--dry-run` first, and
+schedule the command with the Windows Task Scheduler if wanted.
+
+The downloaded PDFs and the library hold licensed Guidewire content: automated download depends on the terms of your
+account, and neither the library nor the downloads belong in a public repository.
+
 ## Cloud Assurance rules
 
 Each release of the Guidewire Cloud Assurances IntelliJ plugin is imported as a versioned, data-only ruleset:

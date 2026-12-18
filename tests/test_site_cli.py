@@ -1,0 +1,373 @@
+"""`gwdocs site link|confirm|update` over a temporary library, with a fake converter and a fake site session."""
+
+import hashlib
+import json
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+import test_cli
+from test_cli import DOC, fake_pdf, listed, run
+
+from gwdocs import cli
+from gwdocs.registry import read_manifest
+from gwdocs.site.catalogue import CATALOGUE_PATH, PdfInfo, pdf_url, selectors_path
+from gwdocs.site.session import SiteError
+
+PUBLISHED = "Thu, 01 Jan 2026 10:00:00 GMT"
+OLDER = "Mon, 03 Nov 2025 10:00:00 GMT"
+LINKED = "cloud/billing/202603"
+NEWER = "cloud/billing/202607"
+NO_LINKS = "error: no confirmed links: run `gwdocs site link` and `gwdocs site confirm` first\n"
+
+library, converter = test_cli.library, test_cli.converter
+
+
+class FakeSite:
+    """What the site serves: the catalogue, version selectors by site id, and PDFs by document URL and name."""
+
+    def __init__(self):
+        self.catalogue: list[dict] = []
+        self.selectors: dict[str, dict] = {}
+        self.pdfs: dict[tuple[str, str], tuple[str, str, bytes]] = {}
+        self.failing: set[str] = set()
+        self.sessions: list[str] = []
+        self.downloads: list[str] = []
+
+    def add(self, site_id, url, title, versions, pdf=None, etag='"1"', last_modified=PUBLISHED, body=b"%PDF-"):
+        self.catalogue.append({"id": site_id, "title": title, "url": f"/{url}/", "platformProductVersions": [{"version": {"name": v}} for v in versions]})
+        if pdf:
+            self.pdfs[(url, pdf)] = (etag, last_modified, body)
+
+    def json(self, path):
+        if path == CATALOGUE_PATH:
+            return self.catalogue
+        return self.selectors.get(path, {})
+
+    def pdf_info(self, doc_url, name):
+        if doc_url in self.failing:
+            raise SiteError(f"docs.guidewire.com/{doc_url}/pdf/{name}: HTTP 503")
+        if (doc_url, name) not in self.pdfs:
+            return None
+        etag, last_modified, _ = self.pdfs[(doc_url, name)]
+        return PdfInfo(url=pdf_url(doc_url, name), etag=etag, last_modified=last_modified)
+
+    def download(self, info, target):
+        body = next(body for (url, name), (_, _, body) in self.pdfs.items() if pdf_url(url, name) == info.url)
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        Path(target).write_bytes(body)
+        self.downloads.append(info.url)
+        return len(body)
+
+
+@pytest.fixture
+def site(monkeypatch) -> FakeSite:
+    fake = FakeSite()
+
+    @contextmanager
+    def open_site_session(browser):
+        fake.sessions.append(browser)
+        yield fake
+
+    monkeypatch.setattr(cli, "open_site_session", open_site_session)
+    return fake
+
+
+def imported(library: Path, tmp_path: Path, capsys, doc_id=DOC, release="2026.03", name="Billing Guide", source="BillingGuide.pdf") -> Path:
+    """A library version ingested through the CLI, with the cover name and the PDF name the real pipeline records."""
+    pdf = fake_pdf(tmp_path / "pdfs", doc_id, release)
+    assert run(capsys, "ingest", str(pdf))[0] == 0
+    version = library / doc_id / f"{release}_2026-01-01"
+    manifest = read_manifest(version)
+    manifest.update(document_name=name, source_file=source)
+    (version / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return version
+
+
+def problems(err: str) -> list[str]:
+    """stderr without the index's progress lines."""
+    return [line for line in err.splitlines() if not line.startswith("[gwdocs.index] ")]
+
+
+def links_file(library: Path) -> Path:
+    return library / "site-links.json"
+
+
+def stored(library: Path) -> dict:
+    return json.loads(links_file(library).read_text(encoding="utf-8"))["documents"]
+
+
+def write_stored(library: Path, documents: dict) -> None:
+    links_file(library).write_text(json.dumps({"documents": documents}), encoding="utf-8")
+
+
+def confirmed(url=LINKED, pdf="BillingGuide.pdf", etags=None) -> dict:
+    return {"status": "confirmed", "url": url, "pdf": pdf, "etags": etags or {}}
+
+
+# --- link ----------------------------------------------------------------------------------------
+
+
+def test_site_link_proposes_a_site_document_for_each_library_document(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    imported(library, tmp_path, capsys, doc_id="claims-doc", name="Claims Guide", source="Claims.pdf")
+    imported(library, tmp_path, capsys, doc_id="other-doc", name="Other Guide", source="Other.pdf")
+    site.add("billing-0326", LINKED, "Guidewire Billing", ["2026.03"], pdf="BillingGuide.pdf", etag='"b1"')
+    site.add("billing-0726", NEWER, "Guidewire Billing", ["2026.07"], pdf="BillingGuide.pdf", etag='"b2"')
+    site.add("claims-a", "cloud/claims/a", "Claims", ["2025.11"], pdf="Claims.pdf", last_modified=OLDER)
+    site.add("claims-b", "cloud/claims/b", "Claims", ["2025.11"], pdf="Claims.pdf", last_modified=OLDER)
+    site.add("billing-nopdf", "cloud/billing/nopdf", "Billing", ["2026.03"])
+
+    code, out, err = run(capsys, "site", "link", "--browser", "chrome")
+
+    assert (code, err) == (0, "")
+    assert site.sessions == ["chrome"]
+    lines = out.splitlines()
+    assert [line.split() for line in lines[:-1]] == [
+        ["DOC_ID", "STATUS", "SITE_URL", "VERSIONS"],
+        [DOC, "proposed", LINKED, "2026.03"],
+        ["claims-doc", "ambiguous", "-", "-"],
+        ["candidate", "cloud/claims/a", "2025.11"],
+        ["candidate", "cloud/claims/b", "2025.11"],
+        ["other-doc", "unmatched", "-", "-"],
+    ]
+    assert lines[-1] == f"review {links_file(library)} and run `gwdocs site confirm` to accept the proposed links"
+    candidate = {"title": "Claims", "versions": ["2025.11"]}
+    assert stored(library) == {
+        DOC: {
+            "status": "proposed",
+            "site_id": "billing-0326",
+            "url": LINKED,
+            "title": "Guidewire Billing",
+            "versions": ["2026.03"],
+            "pdf": "BillingGuide.pdf",
+            "etags": {LINKED: '"b1"'},
+        },
+        "claims-doc": {
+            "status": "ambiguous",
+            "pdf": "Claims.pdf",
+            "candidates": [{"site_id": "claims-a", "url": "cloud/claims/a", **candidate}, {"site_id": "claims-b", "url": "cloud/claims/b", **candidate}],
+        },
+        "other-doc": {"status": "unmatched", "pdf": "Other.pdf"},
+    }
+
+
+def test_site_link_proposes_from_the_latest_imported_version(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys, release="2025.11", source="Old.pdf")
+    imported(library, tmp_path, capsys, release="2026.03")
+    site.add("billing-0326", LINKED, "Billing", ["2026.03"], pdf="BillingGuide.pdf")
+    assert run(capsys, "site", "link")[0] == 0
+    assert site.sessions == ["msedge"]
+    assert stored(library)[DOC]["url"] == LINKED
+
+
+def test_site_link_keeps_confirmed_links_and_opens_no_session_when_all_are_confirmed(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"b1"'}), "gone-doc": {"status": "proposed", "url": "cloud/gone", "pdf": "Gone.pdf"}})
+    before = links_file(library).read_bytes()
+
+    code, out, err = run(capsys, "site", "link")
+    assert (code, err) == (0, "")
+    assert [line.split() for line in out.splitlines()] == [["DOC_ID", "STATUS", "SITE_URL", "VERSIONS"], [DOC, "confirmed", LINKED, "-"]]
+    assert site.sessions == [] and links_file(library).read_bytes() == before
+
+    code, out, _ = run(capsys, "site", "link", "--json")
+    assert code == 0 and json.loads(out) == {DOC: confirmed(etags={LINKED: '"b1"'})}
+
+
+def test_site_link_without_credentials_is_an_error(library, converter, tmp_path, capsys, monkeypatch):
+    imported(library, tmp_path, capsys)
+    monkeypatch.delenv("GWDOCS_SITE_USER", raising=False)
+    monkeypatch.delenv("GWDOCS_SITE_PASSWORD", raising=False)
+    code, out, err = run(capsys, "site", "link")
+    assert (code, out) == (1, "")
+    assert err == "error: set the GWDOCS_SITE_USER and GWDOCS_SITE_PASSWORD environment variables to log in to https://docs.guidewire.com\n"
+    assert not links_file(library).exists()
+
+
+# --- confirm -------------------------------------------------------------------------------------
+
+
+def proposals(library: Path) -> dict:
+    documents = {
+        DOC: {"status": "proposed", "site_id": "b", "url": LINKED, "title": "Billing", "versions": ["2026.03"], "pdf": "BillingGuide.pdf", "etags": {}},
+        "claims-doc": {"status": "ambiguous", "pdf": "Claims.pdf", "candidates": []},
+        "other-doc": {"status": "proposed", "site_id": "o", "url": "cloud/other", "title": "Other", "versions": [], "pdf": "Other.pdf", "etags": {}},
+    }
+    library.mkdir(parents=True, exist_ok=True)
+    write_stored(library, documents)
+    return documents
+
+
+def test_site_confirm_turns_every_proposed_link_into_a_confirmed_one(library, capsys, site):
+    documents = proposals(library)
+    code, out, err = run(capsys, "site", "confirm")
+    assert (code, out, err) == (0, "confirmed 2 link(s)\n", "")
+    assert stored(library) == {**documents, DOC: {**documents[DOC], "status": "confirmed"}, "other-doc": {**documents["other-doc"], "status": "confirmed"}}
+    assert site.sessions == []
+
+
+def test_site_confirm_named_documents_only(library, capsys):
+    documents = proposals(library)
+    code, out, _ = run(capsys, "site", "confirm", "other-doc")
+    assert (code, out) == (0, "confirmed 1 link(s)\n")
+    assert stored(library) == {**documents, "other-doc": {**documents["other-doc"], "status": "confirmed"}}
+    assert run(capsys, "site", "confirm", "other-doc")[:2] == (0, "confirmed 0 link(s)\n")
+
+
+@pytest.mark.parametrize(("doc_id", "status"), [("claims-doc", "ambiguous"), ("missing-doc", "missing")])
+def test_site_confirm_refuses_a_document_without_a_proposed_link(library, capsys, doc_id, status):
+    proposals(library)
+    before = links_file(library).read_bytes()
+    code, out, err = run(capsys, "site", "confirm", DOC, doc_id)
+    assert (code, out) == (1, "")
+    assert err == f"error: {doc_id}: its link is {status}, not proposed; pick the site document with `gwdocs site confirm {doc_id} --url <url>`\n"
+    assert links_file(library).read_bytes() == before
+
+
+def test_site_confirm_url_sets_the_link_of_one_library_document(library, converter, tmp_path, capsys):
+    imported(library, tmp_path, capsys, doc_id="claims-doc", name="Claims Guide", source="Claims.pdf")
+    imported(library, tmp_path, capsys, doc_id="unlinked-doc", source="Unlinked.pdf")
+    documents = proposals(library)
+    code, out, err = run(capsys, "site", "confirm", "claims-doc", "--url", "https://docs.guidewire.com/cloud/claims/b/?lang=en")
+    assert (code, out, err) == (0, "claims-doc: confirmed cloud/claims/b\n", "")
+    code, out, _ = run(capsys, "site", "confirm", "unlinked-doc", "--url", "/cloud/unlinked/")
+    assert (code, out) == (0, "unlinked-doc: confirmed cloud/unlinked\n")
+    assert stored(library) == {
+        **documents,
+        "claims-doc": {"status": "confirmed", "url": "cloud/claims/b", "pdf": "Claims.pdf", "etags": {}},
+        "unlinked-doc": {"status": "confirmed", "url": "cloud/unlinked", "pdf": "Unlinked.pdf", "etags": {}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["claims-doc", "other-doc"], "--url takes exactly one DOC_ID"),
+        ([], "--url takes exactly one DOC_ID"),
+        (["missing-doc"], "missing-doc: not in the library"),
+    ],
+)
+def test_site_confirm_url_errors_change_nothing(library, converter, tmp_path, capsys, argv, message):
+    imported(library, tmp_path, capsys, doc_id="claims-doc", name="Claims Guide", source="Claims.pdf")
+    proposals(library)
+    before = links_file(library).read_bytes()
+    code, out, err = run(capsys, "site", "confirm", *argv, "--url", "cloud/claims/b")
+    assert (code, out, err) == (1, "", f"error: {message}\n")
+    assert links_file(library).read_bytes() == before
+
+
+# --- update --------------------------------------------------------------------------------------
+
+
+def billing_site(site: FakeSite, linked_etag='"v2"', linked_body=b"%PDF-fake billing-guide 2026.03 v2") -> None:
+    site.add("billing-0326", LINKED, "Billing", ["2026.03"], pdf="BillingGuide.pdf", etag=linked_etag, body=linked_body)
+    site.add("billing-0726", NEWER, "Billing", ["2026.07"], pdf="BillingGuide.pdf", etag='"n1"', body=b"%PDF-fake billing-guide 2026.07")
+    site.selectors[selectors_path("billing-0326")] = {"matchingVersionSelector": {"allVersions": [{"label": "2026.03", "url": LINKED}, {"label": "2026.07", "url": NEWER}]}}
+
+
+def test_site_update_without_confirmed_links_fails_and_changes_nothing(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    proposals(library)
+    before, versions = links_file(library).read_bytes(), listed(capsys)
+    code, out, err = run(capsys, "site", "update")
+    assert (code, out, err) == (1, "", NO_LINKS)
+    assert site.sessions == [] and links_file(library).read_bytes() == before and listed(capsys) == versions and len(converter) == 1
+
+
+def test_site_update_without_a_links_file_fails(library, capsys, site):
+    assert run(capsys, "site", "update") == (1, "", NO_LINKS)
+    assert site.sessions == []
+
+
+def test_site_update_dry_run_downloads_and_imports_nothing(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'})})
+    billing_site(site)
+    before, versions = links_file(library).read_bytes(), listed(capsys)
+
+    code, out, err = run(capsys, "site", "update", "--dry-run")
+    assert (code, err) == (0, "")
+    assert out == f"{DOC}  {LINKED}  changed  (dry run)\n{DOC}  {NEWER}  new release 2026.07  (dry run)\n"
+    assert site.downloads == [] and len(converter) == 1
+    assert links_file(library).read_bytes() == before and listed(capsys) == versions
+
+
+def test_site_update_imports_the_changed_pdf_and_the_newer_release_then_reports_unchanged(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'})})
+    billing_site(site)
+
+    code, out, err = run(capsys, "site", "update")
+    assert (code, problems(err)) == (0, [])
+    lines = out.splitlines()
+    size_linked, size_newer = len(b"%PDF-fake billing-guide 2026.03 v2"), len(b"%PDF-fake billing-guide 2026.07")
+    assert lines[:2] == [f"{DOC}  {LINKED}  changed  downloaded {size_linked} bytes", f"{DOC}  {NEWER}  new release 2026.07  downloaded {size_newer} bytes"]
+    assert lines[2].startswith(f"{DOC}/2026.03_2026-01-01  ") and lines[2].endswith("(BillingGuide.pdf)")
+    assert lines[3].startswith(f"{DOC}/2026.07_2026-01-01  indexed  blocks=2 images=0") and lines[3].endswith("(BillingGuide.pdf)")
+    assert len(lines) == 4
+    assert site.sessions == ["msedge"] and site.downloads == [pdf_url(LINKED, "BillingGuide.pdf"), pdf_url(NEWER, "BillingGuide.pdf")]
+    assert [p.name for p in converter[1:]] == ["BillingGuide.pdf", "BillingGuide.pdf"]
+    assert library not in converter[1].parents and not converter[1].exists() and not converter[2].exists()
+    assert read_manifest(library / DOC / "2026.03_2026-01-01")["source_sha256"] == hashlib.sha256(b"%PDF-fake billing-guide 2026.03 v2").hexdigest()
+    assert {key: d["status"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.07_2026-01-01": "current", f"{DOC}/2026.03_2026-01-01": "superseded"}
+    assert stored(library) == {DOC: confirmed(etags={LINKED: '"v2"', NEWER: '"n1"'})}
+
+    code, out, err = run(capsys, "site", "update")
+    assert (code, out, err) == (0, f"{DOC}  {LINKED}  unchanged\n{DOC}  {NEWER}  unchanged\n", "")
+    assert len(site.downloads) == 2 and len(converter) == 3
+
+
+def test_site_update_without_a_newer_release_or_its_pdf(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v2"'}), "other-doc": confirmed(url="cloud/other", pdf="Other.pdf", etags={"cloud/other": '"o1"'})})
+    billing_site(site)
+    del site.pdfs[(NEWER, "BillingGuide.pdf")]
+    site.pdfs[("cloud/other", "Other.pdf")] = ('"o1"', PUBLISHED, b"%PDF-")
+    code, out, err = run(capsys, "site", "update")
+    assert (code, err) == (0, "")
+    assert out == (
+        f"{DOC}  {LINKED}  unchanged\n"
+        f"{DOC}  {NEWER}  release 2026.07 has no BillingGuide.pdf\n"
+        "other-doc  cloud/other  not in the site catalogue: newer releases not checked\n"
+        "other-doc  cloud/other  unchanged\n"
+    )
+
+
+def test_one_failing_document_does_not_stop_the_others(library, converter, tmp_path, capsys, site):
+    for doc_id in ("aaa-doc", DOC, "zzz-doc"):
+        imported(library, tmp_path, capsys, doc_id=doc_id)
+    site.add("aaa", "cloud/aaa", "Billing", ["2026.03"], pdf="BillingGuide.pdf")
+    site.add("billing", LINKED, "Billing", ["2026.03"], pdf="BillingGuide.pdf", etag='"b2"', body=b"%PDF-fake billing-guide 2026.03 broken")
+    site.add("zzz", "cloud/zzz", "Billing", ["2026.03"], pdf="BillingGuide.pdf", etag='"z2"', body=b"%PDF-fake zzz-doc 2026.03 v2")
+    site.add("nopdf", "cloud/nopdf", "Billing", ["2026.03"])
+    site.failing.add("cloud/aaa")
+    old = {
+        "aaa-doc": confirmed(url="cloud/aaa", etags={"cloud/aaa": '"a1"'}),
+        DOC: confirmed(etags={LINKED: '"b1"'}),
+        "zzz-doc": confirmed(url="cloud/zzz", etags={"cloud/zzz": '"z1"'}),
+    }
+    write_stored(library, {**old, "nopdf-doc": confirmed(url="cloud/nopdf")})
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert code == 1
+    errors = problems(err)
+    assert errors[0] == "error: aaa-doc: docs.guidewire.com/cloud/aaa/pdf/BillingGuide.pdf: HTTP 503"
+    assert errors[1] == "error: nopdf-doc: cloud/nopdf: the site serves no BillingGuide.pdf"
+    assert errors[2].startswith("error: ") and errors[2].endswith("RuntimeError: cannot convert")
+    assert errors[3:] == ["3 failed"]
+    assert f"{DOC}  {LINKED}  changed  downloaded" in out and "zzz-doc/2026.03_2026-01-01  " in out
+    assert site.sessions == ["msedge"]
+    assert stored(library) == {**old, "zzz-doc": confirmed(url="cloud/zzz", etags={"cloud/zzz": '"z2"'}), "nopdf-doc": confirmed(url="cloud/nopdf")}
+
+
+# --- help ----------------------------------------------------------------------------------------
+
+
+def test_site_help_lists_the_three_actions(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["site", "--help"])
+    out = capsys.readouterr().out
+    assert exit_info.value.code == 0
+    assert all(action in out for action in ("link", "confirm", "update"))
