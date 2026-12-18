@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from test_rules_studio_import import APP_VERSION, ENTITY_XSD, OTHER_PCF_XSD, PCF_PRODUCT, PCF_XSD, SCHEMAS, VERSION, pcf_app, run, studio_dir
 
 from gwdocs import cli
+from gwdocs.mcp_server import RulesService
 from gwdocs.rules import METADATA_SCHEMAS, RulesError, import_studio, metadata_kind, validate_metadata
 from gwdocs.rules import metadata as metadata_module
 
@@ -864,6 +866,98 @@ def test_rules_validate_refuses_a_pcf_schema_without_a_usable_recorded_sha256(pc
 
     # Then
     assert result == (1, "", f"error: {NOT_THE_RECORDED.format(name='pcf.xsd', directory=directory)}{IMPORT_AGAIN}\n")
+
+
+def tool_error(library: Path, content: str, kind: str) -> str:
+    with pytest.raises(ToolError) as raised:
+        RulesService(library).validate_metadata(content, kind)
+    return str(raised.value)
+
+
+def test_an_unreadable_studio_ruleset_is_an_error_in_the_cli_and_the_server(studio_library, tmp_path, capsys):
+    # Given
+    (studio_library / "rules" / "studio" / VERSION / "ruleset.json").write_text("not json", encoding="utf-8")
+    path = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
+
+    # When
+    result = run(capsys, "rules", "validate", str(path))
+    text = tool_error(studio_library, VALID_ENTITY, "entity")
+
+    # Then
+    assert result == (1, "", "error: Expecting value: line 1 column 1 (char 0)\n")
+    assert text == "cannot read the Guidewire Studio rulesets: Expecting value: line 1 column 1 (char 0)"
+
+
+def test_a_studio_ruleset_with_an_invalid_version_is_an_error_in_the_cli_and_the_server(studio_library, tmp_path, capsys):
+    # Given
+    ruleset_file = studio_library / "rules" / "studio" / VERSION / "ruleset.json"
+    ruleset = json.loads(ruleset_file.read_text(encoding="utf-8"))
+    ruleset["version"] = "../7.7.7"
+    ruleset_file.write_text(json.dumps(ruleset), encoding="utf-8")
+    path = metadata_file(tmp_path, "Example.eti", VALID_ENTITY)
+
+    # When
+    result = run(capsys, "rules", "validate", str(path))
+    text = tool_error(studio_library, VALID_ENTITY, "entity")
+
+    # Then
+    assert result == (1, "", "error: invalid Guidewire Studio ruleset version '../7.7.7'\n")
+    assert text == "invalid Guidewire Studio ruleset version '../7.7.7'"
+
+
+def test_an_unknown_kind_is_an_error_in_the_server(studio_library):
+    assert tool_error(studio_library, VALID_TYPELIST, "view") == "unknown metadata kind 'view'; expected entity, typelist or pcf"
+
+
+@pytest.mark.parametrize("failure", ["value", "os"])
+def test_an_unreadable_pcf_schema_record_is_an_error_in_the_cli_and_the_server(pcf_library, tmp_path, capsys, monkeypatch, failure):
+    # Given
+    record = pcf_library.resolve() / "rules" / "pcf" / PCF_PRODUCT / "schema.json"
+    if failure == "value":
+        record.write_text("not json", encoding="utf-8")
+        message = "Expecting value: line 1 column 1 (char 0)"
+    else:
+        read_text = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path.name == "schema.json":
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        message = f"[Errno 13] Permission denied: {str(record)!r}"
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+
+    # When
+    result = run(capsys, "rules", "validate", str(path))
+    text = tool_error(pcf_library, VALID_PCF, "pcf")
+
+    # Then
+    assert result == (1, "", f"error: {message}\n")
+    assert text == message
+
+
+def test_a_pcf_schema_that_cannot_be_read_is_an_error_in_the_cli_and_the_server(pcf_library, tmp_path, capsys, monkeypatch):
+    # Given
+    target = (pcf_library / "rules" / "pcf" / PCF_PRODUCT / "pcf.xsd").resolve()
+    read_bytes = Path.read_bytes
+
+    def unreadable(path):
+        if path == target:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    path = metadata_file(tmp_path, "ExamplePage.pcf", VALID_PCF)
+    message = f"cannot compile the metadata schema pcf.xsd: [Errno 13] Permission denied: {str(target)!r}"
+
+    # When
+    result = run(capsys, "rules", "validate", str(path))
+    text = tool_error(pcf_library, VALID_PCF, "pcf")
+
+    # Then
+    assert result == (1, "", f"error: {message}\n")
+    assert text == message
 
 
 def test_a_recorded_schema_is_found_whatever_the_case_of_its_file_name(schemas_dir):

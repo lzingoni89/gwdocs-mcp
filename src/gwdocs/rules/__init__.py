@@ -54,10 +54,20 @@ from gwdocs.rules.studio_checker import (
     studio_rule_checked,
     studio_summary,
 )
+from gwdocs.rules.validation import (
+    ImportedSchema,
+    NoPcfSchemaError,
+    NoStudioRulesetError,
+    NoStudioSchemasError,
+    pcf_metadata_schema,
+    studio_metadata_schema,
+    validate_imported,
+)
 
 __all__ = [
     "INSURANCESUITE",
     "INSURANCESUITE_LANGUAGES",
+    "ImportedSchema",
     "LIMITS",
     "METADATA_EXTENSIONS",
     "METADATA_KINDS",
@@ -65,6 +75,9 @@ __all__ = [
     "MISSING_GOSU_RULESET",
     "MISSING_RULESET",
     "MissingSchemaError",
+    "NoPcfSchemaError",
+    "NoStudioRulesetError",
+    "NoStudioSchemasError",
     "PCF",
     "RULESET_SCHEMA",
     "RulesError",
@@ -89,6 +102,7 @@ __all__ = [
     "lookup_internal_api",
     "metadata_kind",
     "parse_plugin",
+    "pcf_metadata_schema",
     "pcf_schema",
     "read_class_strings",
     "read_properties",
@@ -99,8 +113,10 @@ __all__ = [
     "ruleset_dirs",
     "ruleset_language",
     "studio_findings",
+    "studio_metadata_schema",
     "studio_rule_checked",
     "studio_schemas_dir",
     "studio_summary",
+    "validate_imported",
     "validate_metadata",
 ]

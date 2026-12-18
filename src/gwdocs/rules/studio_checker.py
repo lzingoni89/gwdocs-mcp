@@ -9,17 +9,16 @@ variable name) need no names. There is no type information, so false positives a
 
 import re
 from bisect import bisect_right
+from functools import cache
 
 from gwdocs.rules.checker import (
     MISSING_GOSU_RULESET,
     MISSING_RULESET,
-    _closing,
-    _finding,
-    _mask,
     check_code,
     ruleset_language,
 )
 from gwdocs.rules.plugin import RulesError
+from gwdocs.rules.source import closing_index, make_finding, mask
 
 STUDIO_LIMITS = (
     "The Guidewire Studio inspections are text checks without type information, not the inspections Guidewire Studio "
@@ -83,7 +82,7 @@ class _Text:
 
     def __init__(self, text: str):
         self.text = text
-        self.code, self.bare = _mask(text)
+        self.code, self.bare = mask(text)
         self.starts = [0, *(match.end() for match in re.finditer("\n", text))]
 
     def line(self, position: int) -> int:
@@ -95,7 +94,7 @@ class _Text:
 
     def argument(self, opening: int) -> str | None:
         """The text of the argument list opened at `opening`, comments blanked and strings kept; None when unclosed."""
-        close = _closing(self.bare, opening, "(", ")")
+        close = closing_index(self.bare, opening, "(", ")")
         return None if close is None else self.code[opening + 1 : close].strip()
 
 
@@ -208,7 +207,7 @@ def _chained(text: _Text, starts: set[str]):
     for match in _MEMBER_CALL.finditer(text.bare):
         if match.group("name").casefold() not in starts:
             continue
-        close = _closing(text.bare, match.end() - 1, "(", ")")
+        close = closing_index(text.bare, match.end() - 1, "(", ")")
         follow = None if close is None else _NEXT_MEMBER.match(text.bare, close + 1)
         if follow:
             yield follow
@@ -254,7 +253,7 @@ def _query_intersect(rule: dict, text: _Text):
 
 def _explicit_commit(rule: dict, text: _Text):
     for block in _BLOCK.finditer(text.bare):
-        close = _closing(text.bare, block.end() - 1, "(", ")")
+        close = closing_index(text.bare, block.end() - 1, "(", ")")
         end = len(text.bare) if close is None else close
         for match in _MEMBER_CALL.finditer(text.bare, block.end(), end):
             if match.group("name").casefold() == "commit" and _EMPTY_CALL.match(text.bare, match.end()):
@@ -360,7 +359,7 @@ def studio_findings(ruleset: dict, code: str, *, style: bool = True) -> list[dic
         if not studio_rule_checked(rule) or (not style and rule["check"] in STUDIO_STYLE_CHECKS):
             continue
         for position, match, member in CHECKS[rule["check"]](rule, text):
-            found.append(_finding(rule, text.line(position), match, _message(rule, member)))
+            found.append(make_finding(rule, text.line(position), match, _message(rule, member)))
     return _ordered(found)
 
 
@@ -384,8 +383,10 @@ def studio_summary(ruleset: dict) -> dict:
     return {"version": ruleset.get("version"), "imported_at": ruleset.get("imported_at"), "rules": rules}
 
 
+@cache
 def _template_regex(template: str) -> re.Pattern:
-    """The template with each `{n}` (or `{n,format}`) standing for any text on a line and `''` read as `'`."""
+    """The template with each `{n}` (or `{n,format}`) standing for any text on a line and `''` read as `'`; compiled
+    once per template, since a catalog holds more templates than the `re` module caches."""
     parts = _PLACEHOLDER.split(template.strip())
     return re.compile(".*?".join(re.escape(part.replace("''", "'")) for part in parts), re.IGNORECASE)
 
