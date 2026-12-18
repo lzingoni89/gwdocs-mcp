@@ -498,7 +498,7 @@ def test_site_update_skips_a_confirmed_link_of_a_document_no_longer_in_the_libra
     site.add("gone", "cloud/gone", "Gone", ["2026.03"], pdf="Gone.pdf", body=b"%PDF-fake gone-doc 2026.03")
     code, out, err = run(capsys, "site", "update")
     assert (code, problems(err)) == (0, [])
-    assert out.splitlines()[:2] == ["gone-doc  cloud/gone  not in the library: skipped", f"{DOC}  {LINKED}  unchanged"]
+    assert out.splitlines()[:2] == ["gone-doc  not in the library: skipped", f"{DOC}  {LINKED}  unchanged"]
     assert site.downloads == [pdf_url(NEWER, "BillingGuide.pdf")]
     assert stored(library)["gone-doc"] == gone
 
@@ -507,7 +507,7 @@ def test_site_update_with_only_links_of_documents_no_longer_in_the_library_opens
     library.mkdir(parents=True)
     write_stored(library, {"gone-doc": confirmed(url="cloud/gone", pdf="Gone.pdf")})
     before = links_file(library).read_bytes()
-    assert run(capsys, "site", "update") == (1, "gone-doc  cloud/gone  not in the library: skipped\n", NO_LINKS)
+    assert run(capsys, "site", "update") == (1, "gone-doc  not in the library: skipped\n", NO_LINKS)
     assert site.sessions == [] and links_file(library).read_bytes() == before
 
 
@@ -721,10 +721,12 @@ def test_site_link_stores_no_proposal_carrying_the_credentials(library, converte
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"pdf": "../bad.pdf"}, "has an invalid `pdf` '../bad.pdf': expected a single file name ending in .pdf"),
-        ({"pdf": "NUL .pdf"}, "has an invalid `pdf` 'NUL .pdf': expected a single file name ending in .pdf"),
-        ({"url": "https://evil.example/cloud/a"}, "has an invalid `url` 'https://evil.example/cloud/a': expected a relative site path such as cloud/is/202607/configpc"),
-        ({"url": f"{LINKED}/"}, f"has an invalid `url` '{LINKED}/': expected a relative site path such as cloud/is/202607/configpc"),
+        ({"pdf": "../bad.pdf"}, "has an invalid `pdf`: expected a single file name ending in .pdf"),
+        ({"pdf": "NUL .pdf"}, "has an invalid `pdf`: expected a single file name ending in .pdf"),
+        ({"url": "https://evil.example/cloud/a"}, "has an invalid `url`: expected a relative site path such as cloud/is/202607/configpc"),
+        ({"url": f"{LINKED}/"}, "has an invalid `url`: expected a relative site path such as cloud/is/202607/configpc"),
+        ({"url": f"{USER_NEWER}/"}, "has an invalid `url`: expected a relative site path such as cloud/is/202607/configpc"),
+        ({"etags": {USER_NEWER: 3}}, "has invalid `etags`: expected an object of ETag strings by URL"),
     ],
 )
 def test_site_confirm_refuses_a_proposal_that_breaks_the_confirmed_link_rules(library, converter, tmp_path, capsys, argv, change, message):
@@ -744,7 +746,7 @@ def test_site_update_skips_a_malformed_link_of_a_document_no_longer_in_the_libra
     billing_site(site)
     code, out, err = run(capsys, "site", "update", "--dry-run")
     assert (code, err) == (0, "")
-    assert out == f"gone-doc  cloud/gone  not in the library: skipped\n{DOC}  {LINKED}  changed  (dry run)\n{DOC}  {NEWER}  new release 2026.07  (dry run)\n"
+    assert out == f"gone-doc  not in the library: skipped\n{DOC}  {LINKED}  changed  (dry run)\n{DOC}  {NEWER}  new release 2026.07  (dry run)\n"
 
 
 def test_a_failing_version_selector_still_updates_the_linked_pdf(library, converter, tmp_path, capsys, site):
@@ -787,3 +789,13 @@ def test_site_update_stores_no_etag_when_the_download_is_not_the_pdf_it_probed(l
     assert code == 1 and out == f"{DOC}  {NEWER}  release 2026.07 has no BillingGuide.pdf\n"
     assert problems(err) == [f"error: {DOC}: docs.guidewire.com/{LINKED}/pdf/BillingGuide.pdf: the PDF changed between the check and the download", "1 failed"]
     assert len(converter) == 1 and stored(library) == {DOC: confirmed(etags={LINKED: '"v1"'})}
+
+
+def test_site_update_skips_a_stale_malformed_link_without_printing_its_url(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed(etags={LINKED: '"v1"'}), "gone-doc": confirmed(url=USER_NEWER, pdf="../bad.pdf")})
+    billing_site(site)
+    code, out, err = run(capsys, "site", "update", "--dry-run")
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0] == "gone-doc  not in the library: skipped"
+    assert "alias" not in (out + err).casefold()

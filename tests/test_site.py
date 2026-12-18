@@ -644,3 +644,14 @@ def test_download_refuses_a_pdf_whose_validator_is_not_the_probed_one(tmp_path):
     with pytest.raises(SiteError, match=r"^docs\.guidewire\.com/cloud/a/pdf/A\.pdf: the PDF changed between the check and the download$"):
         SiteSession(request).download(PdfInfo(PDF_URL, '"new"', PUBLISHED), tmp_path / "A.pdf")
     assert not (tmp_path / "A.pdf").exists()
+
+
+@pytest.mark.parametrize("text", ["Sundial9%2525", "Sundial9%25", "sundial9%252525"])
+def test_scrub_hides_the_whole_escaped_form_of_a_password_holding_a_percent_sign(text):
+    assert scrub(f"at {text}/x", ("Sundial9%25",)) == "at <redacted>/x"
+
+
+def test_confirmed_links_can_report_a_refusal_without_the_refused_value():
+    with pytest.raises(ValueError) as error:
+        confirmed_links({"a-doc": {"status": "confirmed", "url": "cloud/secret/", "pdf": "A.pdf"}}, show_values=False)
+    assert str(error.value) == "site-links.json: the confirmed link of a-doc has an invalid `url`: expected a relative site path such as cloud/is/202607/configpc"

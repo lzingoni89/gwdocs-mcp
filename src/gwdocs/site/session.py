@@ -39,10 +39,13 @@ def credentials(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
 
 
 def _secret_pattern(secret: str) -> str:
-    """Each character of `secret` as itself or as its `%XX` escape (also escaped again, `%252B`), a space also as `+`."""
+    """Each character of `secret` as its `%XX` escape (also escaped again, `%252B`) or as itself, a space also as `+`.
+
+    The escape comes first: a secret that holds a `%` must match its whole escaped form, not a prefix of it.
+    """
     parts = []
     for char in secret:
-        forms = [re.escape(char), "".join(f"%(?:25)*{byte:02X}" for byte in char.encode("utf-8"))]
+        forms = ["".join(f"%(?:25)*{byte:02X}" for byte in char.encode("utf-8")), re.escape(char)]
         if char == " ":
             forms.append(r"\+")
         parts.append(f"(?:{'|'.join(forms)})")

@@ -684,7 +684,8 @@ def cmd_site_confirm(args) -> int:
         documents = _library_documents(library)
         names = [doc_id for doc_id in links if doc_id in documents]
     accepted = [doc_id for doc_id in dict.fromkeys(names) if links[doc_id].get("status") == PROPOSED]
-    confirmed_links({doc_id: {**links[doc_id], "status": CONFIRMED} for doc_id in accepted})  # a proposal that would not pass is refused
+    # A proposal that would not pass is refused, without printing a value that came from the file or the site.
+    confirmed_links({doc_id: {**links[doc_id], "status": CONFIRMED} for doc_id in accepted}, show_values=False)
     for doc_id in accepted:
         links[doc_id] = {**links[doc_id], "status": CONFIRMED}
     if accepted:
@@ -783,7 +784,7 @@ def cmd_site_update(args) -> int:
     documents = _library_documents(library) if links else {}
     for doc_id, entry in sorted(links.items()):  # skipped before the checks, so a stale malformed link stops nothing
         if entry.get("status") == CONFIRMED and doc_id not in documents:
-            print(f"{doc_id}  {entry.get('url')}  not in the library: skipped", flush=True)
+            print(f"{doc_id}  not in the library: skipped", flush=True)  # before the login: no URL, nothing to scrub it with
     linked = confirmed_links({doc_id: entry for doc_id, entry in links.items() if doc_id in documents})
     if not linked:
         raise CommandError("no confirmed links: run `gwdocs site link` and `gwdocs site confirm` first")

@@ -67,9 +67,16 @@ def is_site_path(url) -> bool:
     return all(segment not in ("", ".", "..") for segment in url.split("/"))
 
 
-def confirmed_links(links: dict[str, dict]) -> dict[str, dict]:
-    """The confirmed entries; one that cannot be updated safely is an error naming the document."""
+def confirmed_links(links: dict[str, dict], show_values: bool = True) -> dict[str, dict]:
+    """The confirmed entries; one that cannot be updated safely is an error naming the document.
+
+    `show_values=False` leaves the refused value out of the message, for entries nobody typed on this command line.
+    """
     result = {}
+
+    def shown(value) -> str:
+        return f" {value!r}" if show_values else ""
+
     for doc_id, entry in sorted(links.items()):
         if entry.get("status") != CONFIRMED:
             continue
@@ -77,11 +84,11 @@ def confirmed_links(links: dict[str, dict]) -> dict[str, dict]:
         if not entry.get("url") or not entry.get("pdf"):
             raise ValueError(f"{where} needs `url` and `pdf`")
         if not is_site_path(entry["url"]):
-            raise ValueError(f"{where} has an invalid `url` {entry['url']!r}: expected a relative site path such as cloud/is/202607/configpc")
+            raise ValueError(f"{where} has an invalid `url`{shown(entry['url'])}: expected a relative site path such as cloud/is/202607/configpc")
         if not is_pdf_name(entry["pdf"]):
-            raise ValueError(f"{where} has an invalid `pdf` {entry['pdf']!r}: expected a single file name ending in .pdf")
+            raise ValueError(f"{where} has an invalid `pdf`{shown(entry['pdf'])}: expected a single file name ending in .pdf")
         etags = entry.get("etags", {})
         if not isinstance(etags, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in etags.items()):
-            raise ValueError(f"{where} has invalid `etags` {etags!r}: expected an object of ETag strings by URL")
+            raise ValueError(f"{where} has invalid `etags`{shown(etags)}: expected an object of ETag strings by URL")
         result[doc_id] = entry
     return result
