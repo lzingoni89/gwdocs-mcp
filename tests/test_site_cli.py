@@ -371,3 +371,16 @@ def test_site_help_lists_the_three_actions(capsys):
     out = capsys.readouterr().out
     assert exit_info.value.code == 0
     assert all(action in out for action in ("link", "confirm", "update"))
+
+
+def test_site_update_downloads_again_a_pdf_the_site_serves_without_a_validator(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed()})
+    site.add("a", LINKED, "Billing Guide", ["2026.03"], pdf="BillingGuide.pdf", etag="", body=b"%PDF-fake billing-guide 2026.03 first")
+    assert run(capsys, "site", "update")[0] == 0
+    assert stored(library)[DOC]["etags"] == {}
+
+    site.pdfs[(LINKED, "BillingGuide.pdf")] = ("", PUBLISHED, b"%PDF-fake billing-guide 2026.03 second")
+    code, out, _ = run(capsys, "site", "update")
+    assert code == 0 and f"{DOC}  {LINKED}  changed  downloaded" in out
+    assert len(site.downloads) == 2 and len(converter) == 3

@@ -692,7 +692,7 @@ def _site_fetch(session, doc_id: str, entry: dict, site_ids: dict[str, str], fol
                 raise SiteError(f"{url}: the site serves no {entry['pdf']}")
             print(f"{doc_id}  {url}  release {label} has no {entry['pdf']}", flush=True)
             continue
-        if etags.get(url) == info.etag:
+        if info.etag and etags.get(url) == info.etag:  # without a validator the PDF is downloaded and its SHA-256 decides
             print(f"{doc_id}  {url}  unchanged", flush=True)
             continue
         status = f"new release {label}" if label is not None and url not in etags else "changed"
@@ -729,10 +729,10 @@ def cmd_site_update(args) -> int:
             failed = set(_ingest_pdfs(library, [pdf for _, _, _, pdf in downloads], product_map))
             failures += len(failed)
             for doc_id, url, etag, pdf in downloads:
-                if str(pdf) not in failed:
+                if str(pdf) not in failed and etag:
                     entry = links[doc_id]
                     entry["etags"] = {**(entry.get("etags") if isinstance(entry.get("etags"), dict) else {}), url: etag}
-            if len(failed) < len(downloads):
+            if any(str(pdf) not in failed and etag for _, _, etag, pdf in downloads):
                 write_links(library, links)
     if failures:
         print(f"{failures} failed", file=sys.stderr)

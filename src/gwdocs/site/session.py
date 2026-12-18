@@ -84,10 +84,18 @@ class SiteSession:
             raise SiteError(f"{_bare(response.url)}: the answer is not JSON") from None
 
     def pdf_info(self, doc_url: str, name: str) -> PdfInfo | None:
-        """The PDF `name` of the document at `doc_url`, or None when the site serves no PDF there."""
+        """The PDF `name` of the document at `doc_url`, or None when the site serves no PDF there.
+
+        No PDF is a 404 or the site's HTML shell; any other status is an error, so a refused or failed request
+        is never taken for a missing document.
+        """
         url = pdf_url(doc_url, name)
         response = self._get(url, headers={"Range": "bytes=0-1023"})
-        if response.status not in (200, 206) or not self._call(url, response.body).startswith(PDF_MAGIC):
+        if response.status == 404:
+            return None
+        if response.status not in (200, 206):
+            raise SiteError(f"{_bare(url)}: HTTP {response.status}")
+        if not self._call(url, response.body).startswith(PDF_MAGIC):
             return None
         headers = response.headers
         last_modified = headers.get("last-modified", "")

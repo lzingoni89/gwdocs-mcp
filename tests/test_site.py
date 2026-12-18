@@ -336,3 +336,15 @@ def test_the_site_modules_do_not_import_playwright():
     import gwdocs.site.session  # noqa: F401
 
     assert not any(name == "playwright" or name.startswith("playwright.") for name in sys.modules)
+
+
+def test_propose_records_no_etag_for_another_release_published_on_the_revision_date():
+    proposal = propose(library_doc(), [site_doc("cloud/b", versions=("2026.11",))], serving({"cloud/b": PUBLISHED}))
+    assert proposal["status"] == "proposed" and proposal["etags"] == {}
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, 503])
+def test_pdf_info_is_an_error_when_the_request_fails(status):
+    request = FakeRequest({PDF_URL: FakeResponse(PDF_URL, status=status, body=b"busy")})
+    with pytest.raises(SiteError, match=f"HTTP {status}"):
+        SiteSession(request).pdf_info("cloud/a", "A.pdf")
