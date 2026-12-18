@@ -164,6 +164,49 @@ def inspect_document(request, doc: dict, out: Path) -> dict:
     }
 
 
+def survey(request, docs: list[dict], out: Path) -> None:
+    rows = []
+    saved = 0
+    wanted = [d for d in docs if (d.get("language") or {}).get("code", "en") == "en" and not d.get("url", "").startswith("self-managed")]
+    for number, doc in enumerate(wanted, 1):
+        row = {
+            "id": doc.get("id"),
+            "title": doc.get("title"),
+            "url": doc.get("url"),
+            "releases": [r.get("name") for r in doc.get("releases") or []],
+            "products": sorted({(p.get("product") or {}).get("name", "") for p in doc.get("platformProductVersions") or []}),
+            "versions": sorted({(p.get("version") or {}).get("name", "") for p in doc.get("platformProductVersions") or []}),
+            "content_types": [c.get("name") for c in doc.get("contentTypes") or []],
+        }
+        try:
+            status, build = get_json(request, f"/api/v2/docs/{doc.get('id')}/build")
+            row["build_status"] = status
+            row["build_type"] = (build or {}).get("type")
+            root = (build or {}).get("root") or ""
+            row["root"] = root
+            row["pdf"] = False
+            page_url = urljoin(SITE, "/" + doc.get("url", "").strip("/") + "/")
+            if root:
+                got = request.fetch(urljoin(page_url, f"pdf/{root.rsplit('.', 1)[0]}.pdf"), method="GET", headers={"Range": "bytes=0-15"})
+                row["pdf"] = got.status in (200, 206) and got.body()[:5] == b"%PDF-"
+                size = got.headers.get("content-range", "").rsplit("/", 1)[-1]
+                row["pdf_bytes"] = int(size) if row["pdf"] and size.isdigit() else None
+            if not row["pdf"] and saved < 12:
+                page = request.get(page_url)
+                row["page_status"] = page.status
+                if page.ok:
+                    (out / f"nopdf-{doc.get('id')}.html").write_text(page.text(), encoding="utf-8")
+                    saved += 1
+        except PlaywrightError as exc:
+            row["error"] = str(exc).splitlines()[0][:120]
+        rows.append(row)
+        if number % 100 == 0:
+            print("survey:", number, "of", len(wanted), flush=True)
+            (out / "survey.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    (out / "survey.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    print("survey:", len(rows), "documents,", sum(1 for r in rows if r.get("pdf")), "with a PDF")
+
+
 def pick_samples(docs: list[dict], library: list[dict], limit: int) -> list[dict]:
     names = {(item["document_name"] or "").casefold() for item in library}
     english = [d for d in docs if (d.get("language") or {}).get("code", "en") == "en"]
@@ -185,6 +228,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--inspect", nargs="*", default=[])
+    parser.add_argument("--survey", action="store_true")
     args = parser.parse_args()
     user = os.environ.get(USER_ENV, "")
     password = os.environ.get(PASSWORD_ENV, "")
@@ -220,6 +264,9 @@ def main() -> int:
                 sum(1 for d in docs if d.get("internal")),
                 "internal",
             )
+            if args.survey:
+                survey(context.request, docs, args.out)
+                return 0
             if args.inspect:
                 wanted = [d for d in docs if d.get("id") in args.inspect]
                 for doc in wanted:
