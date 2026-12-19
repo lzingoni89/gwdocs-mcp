@@ -1,11 +1,13 @@
 """`site-links.json` in the library: which site document each library document comes from.
 
     {"documents": {"<doc_id>": {"status": "confirmed", "url": "cloud/is/202607/configpc", "pdf": "ConfigPC.pdf",
-                                "etags": {"<site url>": "<ETag of the PDF last imported from it>"}}}}
+                                "etags": {"<site url>": "<ETag of the PDF last imported from it>"}}},
+     "discover": {"products": ["PolicyCenter"], "release": "<release, or empty for the newest>"}}
 
 `status` is `proposed`, `ambiguous` (with `candidates`), `unmatched` or `confirmed`; only confirmed links are
 updated. The file may be edited by hand: a confirmed entry needs `url` (a relative site path) and `pdf` (a single
 file name ending in `.pdf`, the name the download is written under), and `etags` maps URLs to ETag strings.
+`discover` holds the options `gwdocs site discover` remembers.
 """
 
 import json
@@ -34,10 +36,49 @@ def read_links(library: Path) -> dict[str, dict]:
     return documents
 
 
-def write_links(library: Path, links: dict[str, dict]) -> None:
+_MISSING = object()
+
+
+def _stored_discover(library: Path):
+    """The `discover` value of the file as it is, or `_MISSING`; an unreadable file has none."""
+    try:
+        data = json.loads((Path(library) / LINKS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _MISSING
+    return data["discover"] if isinstance(data, dict) and "discover" in data else _MISSING
+
+
+def _write(library: Path, links: dict[str, dict], discover) -> None:
     path = Path(library) / LINKS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_atomic(path, json.dumps({"documents": dict(sorted(links.items()))}, ensure_ascii=False, indent=2))
+    data: dict = {"documents": dict(sorted(links.items()))}
+    if discover is not _MISSING:
+        data["discover"] = discover
+    _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def write_links(library: Path, links: dict[str, dict]) -> None:
+    """Write the link entries, keeping the remembered `discover` options."""
+    _write(library, links, _stored_discover(library))
+
+
+def read_discover(library: Path) -> dict:
+    """The remembered `site discover` options: `{"products": [...], "release": "<name or empty>"}`."""
+    path = Path(library) / LINKS_FILE
+    read_links(library)
+    options = _stored_discover(library)
+    if options is _MISSING:
+        return {"products": [], "release": ""}
+    products = options.get("products", []) if isinstance(options, dict) else None
+    release = options.get("release", "") if isinstance(options, dict) else None
+    if not isinstance(products, list) or not all(isinstance(name, str) for name in products) or not isinstance(release, str):
+        raise ValueError(f'{path}: expected "discover": {{"products": ["<product>", ...], "release": "<release or empty>"}}')
+    return {"products": list(products), "release": release}
+
+
+def write_discover(library: Path, options: dict) -> None:
+    """Remember the `site discover` options, keeping the link entries."""
+    _write(library, read_links(library), {"products": list(options["products"]), "release": str(options["release"])})
 
 
 _RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f"lpt{n}" for n in range(10))})

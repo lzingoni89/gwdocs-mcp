@@ -64,8 +64,9 @@ it rebuilds the index from the library in place, reusing cached embeddings; no P
 
 ## Updating from the documentation site
 
-`gwdocs site` keeps the documents already in the library up to date from https://docs.guidewire.com: it downloads
-the PDF the site serves for each document (`<document url>/pdf/<name>.pdf`) and ingests it like `gwdocs ingest`.
+`gwdocs site` keeps the documents already in the library up to date from https://docs.guidewire.com and imports the
+site documents of the followed products that the library does not hold yet: it downloads the PDF the site serves for
+each document (`<document url>/pdf/<name>.pdf`) and ingests it like `gwdocs ingest`.
 It needs the optional `site` extra (Playwright), which drives the Edge or Chrome already installed to log in; no
 browser is downloaded, and the rest of gwdocs and the MCP server do not need it:
 
@@ -88,6 +89,8 @@ site itself sends it inside an `ETag` or in a document URL with its letters re-c
 .venv/Scripts/gwdocs.exe site confirm <doc_id> --url https://docs.guidewire.com/<document url>
 .venv/Scripts/gwdocs.exe site update --dry-run      # report what changed, download nothing
 .venv/Scripts/gwdocs.exe site update                # download and ingest what changed
+.venv/Scripts/gwdocs.exe site discover --product PolicyCenter --product ClaimCenter   # list what the library lacks
+.venv/Scripts/gwdocs.exe site discover --import --limit 5                          # import the first five PDFs
 ```
 
 `site link` logs in once and, for each library document whose link is not confirmed yet, looks for an English site
@@ -120,6 +123,34 @@ site does not serve or fails to send, or a version selector that fails, is repor
 (of that document too), the linked PDF of a document whose version selector failed and the other documents still
 update; the command then exits 1. A new release is a full conversion (about 3 s per page), so one run can take hours: run `--dry-run` first, and
 schedule the command with the Windows Task Scheduler if wanted.
+
+`site discover` finds the site documents the library does not hold yet, for new products, new sections and new
+releases. It logs in once and lists the English documents of the followed products (compared ignoring case, spaces
+and punctuation, so `--product "Policy Center"` follows PolicyCenter) that belong to the followed release or to no
+release, and whose URL no entry of `site-links.json` names, neither as its `url` nor as a key of its `etags` (so the
+newer release `site update` already imports is not listed again). Paths under `self-managed/`, `portal/` and `l10n/`
+(old self-managed versions, the legacy portal and translations) and documents in another language are left out. The
+followed release is the newest one of the site (its releases are named in alphabetical order, so a new release is
+picked up without changing anything) unless `--release NAME` names one. `--product` (repeatable) and `--release` are
+remembered in `site-links.json` under `discover` and used when the command is run without them; given again, they
+replace the remembered ones (`--release ""` goes back to the newest release). Without products, given or remembered,
+the command fails before logging in. Each line gives the document URL, its versions, its title and the PDF it serves
+(named after the DITA map of its build record), or `no PDF` with the build type (`yarn` for a Docusaurus site) or
+`no build record`; `--json` prints the list as JSON. Without `--import` nothing is downloaded and only the options are
+written.
+
+`site discover --import` downloads each listed PDF (the first `--limit N` of them, default all) into a temporary
+folder outside the library and ingests it like `gwdocs ingest` without `--product`, so a document the library already
+knows keeps the tags of `products.json`. Only a document without an entry in `products.json` is tagged with the
+products the catalogue names for it, as `gwdocs products <version_key> --set ...` does. Right after each
+ingest it records a `confirmed` link in `site-links.json` with the document URL, the PDF name and the PDF's `ETag`
+(when the site sent one), so an interrupted run keeps what it finished and `site update` keeps the document current.
+A PDF that produces a document already linked (a document shared by several products, or another release of a linked
+one) only adds its `ETag` under the new URL to that link, whose `url` stays as it was; a PDF the library already holds
+is not converted again and is still linked. Documents without a PDF are only listed: importing them from HTML is not
+implemented. A build record whose PDF name is not a single `.pdf` file name, a catalogue URL that is not a relative site
+path, or a document whose URL, PDF name or `ETag` carries the credentials is reported as an error for that document
+and skipped; redirects are not followed. One failing document does not stop the others; the command then exits 1.
 
 The downloaded PDFs and the library hold licensed Guidewire content: automated download depends on the terms of your
 account, and neither the library nor the downloads belong in a public repository.

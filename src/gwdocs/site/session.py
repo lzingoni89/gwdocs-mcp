@@ -103,7 +103,15 @@ class SiteSession:
 
     def json(self, path: str):
         url = urljoin(SITE, path)
+        return self._json_answer(url, self._get(url))
+
+    def json_or_none(self, path: str):
+        """Like `json`, but a 404 is None: a document without a build record."""
+        url = urljoin(SITE, path)
         response = self._get(url)
+        return None if response.status == 404 else self._json_answer(url, response)
+
+    def _json_answer(self, url: str, response):
         if response.status != 200:
             raise _status_error(self._where(response.url), response.status)
         try:

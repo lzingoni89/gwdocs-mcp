@@ -69,8 +69,30 @@ from gwdocs.rules import (
     studio_metadata_schema,
     validate_imported,
 )
-from gwdocs.site.catalogue import CATALOGUE_PATH, newest_version, parse_catalogue, propose, selectors_path, site_path
-from gwdocs.site.links import CONFIRMED, LINKS_FILE, PROPOSED, confirmed_links, is_pdf_name, read_links, write_links
+from gwdocs.site.catalogue import (
+    CATALOGUE_PATH,
+    build_path,
+    discoverable,
+    newest_release,
+    newest_version,
+    parse_catalogue,
+    pdf_name,
+    propose,
+    selectors_path,
+    site_path,
+)
+from gwdocs.site.links import (
+    CONFIRMED,
+    LINKS_FILE,
+    PROPOSED,
+    confirmed_links,
+    is_pdf_name,
+    is_site_path,
+    read_discover,
+    read_links,
+    write_discover,
+    write_links,
+)
 from gwdocs.site.session import BROWSERS, SiteError
 
 SNIPPET_CHARS = 300
@@ -395,19 +417,25 @@ def _doc_versions(library: Path, doc_id: str) -> list[Path]:
     return versions
 
 
-def cmd_products(args) -> int:
-    library = _library(args)
-    version_dir = _version_dir(library, args.version_key)
+def _tag_document(library: Path, version_dir: Path, products) -> tuple[str, list[str], list[Path], bool]:
+    """Tag a version's document with products: `(doc_id, products, other versions retagged, version indexed)`."""
     doc_id = read_manifest(version_dir)["doc_id"]
     # Tags belong to the document: remember them for future versions and retag the ones on disk.
-    products = remember_products(library, doc_id, args.set)
+    products = remember_products(library, doc_id, products)
     others = [other for other in _doc_versions(library, doc_id) if other != version_dir]
-    with _connect(args) as conn:
+    with closing(open_index(_index_file(library))) as conn:
         for other in others:
             set_products(other, products)
             update_metadata(conn, other, read_manifest(other))
         set_products(version_dir, products)
         indexed = update_metadata(conn, version_dir, read_manifest(version_dir))
+    return doc_id, products, others, indexed
+
+
+def cmd_products(args) -> int:
+    library = _library(args)
+    version_dir = _version_dir(library, args.version_key)
+    doc_id, products, others, indexed = _tag_document(library, version_dir, args.set)
     print(f"{args.version_key}: products = {', '.join(products) or '(none)'}")
     if others:
         print(f"also tagged {len(others)} other version(s) of {doc_id}")
@@ -818,6 +846,164 @@ def cmd_site_update(args) -> int:
     return 1 if failures else 0
 
 
+NO_PRODUCTS = "name the products to follow with --product, for example --product PolicyCenter"
+
+
+def _discover_options(args, library: Path) -> dict:
+    """The products and release to follow: those given on the command line replace the remembered ones and are stored."""
+    remembered = read_discover(library)
+    options = {
+        "products": normalize_products(args.product) if args.product else remembered["products"],
+        "release": args.release.strip() if args.release is not None else remembered["release"],
+    }
+    if not options["products"]:
+        raise CommandError(NO_PRODUCTS)
+    if options != remembered:
+        write_discover(library, options)
+    return options
+
+
+def _known_urls(links: dict[str, dict]) -> set[str]:
+    """The site URLs the links already cover: the `url` of each link and the URLs its ETags were stored for."""
+    known = set()
+    for entry in links.values():
+        if isinstance(entry.get("url"), str):
+            known.add(entry["url"])
+        if isinstance(entry.get("etags"), dict):
+            known.update(url for url in entry["etags"] if isinstance(url, str))
+    return known
+
+
+def _no_pdf_reason(build) -> str:
+    if build is None:
+        return "no build record"
+    kind = build.get("type") if isinstance(build, dict) else None
+    return str(kind) if kind else "no build type"
+
+
+def _discover_probe(session, doc) -> tuple[str | None, object, str]:
+    """The PDF name and `PdfInfo` of a discovered document, or None and why it has no PDF."""
+    build = session.json_or_none(build_path(doc.id))
+    name = pdf_name(build)
+    if name is not None and not is_pdf_name(name):
+        raise SiteError(f"the build record names {name!r}, not a single PDF file name")
+    info = session.pdf_info(doc.url, name) if name is not None else None
+    return (name, info, "") if info is not None else (None, None, _no_pdf_reason(build))
+
+
+def _scrubbed(session, value):
+    if isinstance(value, str):
+        return session.scrub(value)
+    if isinstance(value, list):
+        return [_scrubbed(session, item) for item in value]
+    if isinstance(value, dict):
+        return {key: _scrubbed(session, item) for key, item in value.items()}
+    return value
+
+
+def _print_discovered(session, found: list, as_json: bool) -> None:
+    if as_json:
+        rows = [
+            {
+                "site_id": doc.id,
+                "url": doc.url,
+                "title": doc.title,
+                "versions": list(doc.versions),
+                "products": list(doc.products),
+                "releases": list(doc.releases),
+                "pdf": name,
+                "no_pdf": reason or None,
+            }
+            for doc, name, _, reason in found
+        ]
+        _print_json(_scrubbed(session, rows))
+        return
+    for doc, name, _, reason in found:
+        _site_note(session, f"{doc.url}  {', '.join(doc.versions) or '-'}  {doc.title or '-'}  {name or f'no PDF ({reason})'}")
+
+
+def _record_discovered(library: Path, doc_id: str, url: str, pdf: str, etag: str) -> str:
+    """Link an imported site document to the library document it produced, in the links file as it is now: a
+    document without a link gets a confirmed one; a linked document keeps its `url` and only gains the ETag."""
+    links = read_links(library)
+    entry = links.get(doc_id)
+    if entry is None:
+        links[doc_id] = confirmed_links({doc_id: {"status": CONFIRMED, "url": url, "pdf": pdf, "etags": {url: etag} if etag else {}}})[doc_id]
+        write_links(library, links)
+        return f"{url}  linked to {doc_id}"
+    if not etag:
+        return f"{url}  {doc_id} is already linked; the site sent no ETag to record"
+    etags = dict(entry["etags"]) if isinstance(entry.get("etags"), dict) else {}
+    etags[url] = etag
+    links[doc_id] = {**entry, "etags": etags}
+    write_links(library, links)
+    return f"{url}  ETag recorded in the link of {doc_id}"
+
+
+def _import_discovered(session, library: Path, downloads: list) -> int:
+    """Ingest each downloaded PDF like `gwdocs ingest` without `--product` and link it right away; the catalogue's
+    products tag only a document without remembered tags. Returns the failures."""
+    failures = 0
+    for doc, name, etag, target in downloads:
+        product_map = read_product_map(library)
+        if _ingest_pdfs(library, [target], product_map):
+            print(session.scrub(f"error: {doc.url}: the ingest failed"), file=sys.stderr, flush=True)
+            failures += 1
+            continue
+        version_dir = _ingested_version(library, _sha256(target), None, pipeline_version())
+        if version_dir is None:
+            print(session.scrub(f"error: {doc.url}: the imported version is not in the library"), file=sys.stderr, flush=True)
+            failures += 1
+            continue
+        doc_id = read_manifest(version_dir)["doc_id"]
+        if doc_id not in product_map and normalize_products(doc.products):
+            _tag_document(library, version_dir, doc.products)
+        _site_note(session, _record_discovered(library, doc_id, doc.url, name, etag))
+    return failures
+
+
+def cmd_site_discover(args) -> int:
+    library = _library(args)
+    known = _known_urls(read_links(library))
+    options = _discover_options(args, library)
+    if args.do_import:
+        read_product_map(library)  # a malformed map fails before logging in
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="gwdocs-site-", ignore_cleanup_errors=True) as scratch:
+        downloads: list = []
+        with open_site_session(args.browser) as session:
+            docs = parse_catalogue(session.json(CATALOGUE_PATH))
+            found = []
+            for doc in discoverable(docs, options["products"], options["release"] or newest_release(docs), known):
+                if not is_site_path(doc.url):
+                    print(session.scrub(f"error: {doc.url!r}: the catalogue URL is not a relative site path"), file=sys.stderr, flush=True)
+                    failures += 1
+                    continue
+                try:
+                    found.append((doc, *_discover_probe(session, doc)))
+                except SiteError as exc:  # one document the site does not answer for must not stop the others
+                    _site_error(session, doc.url, exc)
+                    failures += 1
+            _print_discovered(session, found, args.json)
+            if args.do_import:
+                for doc, name, info, _ in [item for item in found if item[2] is not None][: args.limit]:
+                    try:
+                        if _carries_credentials(session, {"url": doc.url, "pdf": name, "etag": info.etag}):
+                            raise SiteError("its site URL, PDF name or ETag carries the credentials; not imported")
+                        target = _download_target(Path(scratch), name)
+                        size = session.download(info, target)
+                    except SiteError as exc:
+                        _site_error(session, doc.url, exc)
+                        failures += 1
+                        continue
+                    _site_note(session, f"{doc.url}  downloaded {size} bytes")
+                    downloads.append((doc, name, info.etag, target))
+        failures += _import_discovered(session, library, downloads)
+    if failures:
+        print(f"{failures} failed", file=sys.stderr)
+    return 1 if failures else 0
+
+
 # --- parser --------------------------------------------------------------------------------------
 
 
@@ -969,7 +1155,8 @@ def build_parser() -> argparse.ArgumentParser:
     site_help = (
         "Update the library from the Guidewire documentation site (https://docs.guidewire.com): link each library "
         "document to its site document once, confirm the links, then download and ingest the PDFs that changed and the "
-        "newest release of each linked document. Logs in with GWDOCS_SITE_USER and GWDOCS_SITE_PASSWORD through an "
+        "newest release of each linked document; discover the site documents of the followed products that the library "
+        "does not hold and import their PDFs. Logs in with GWDOCS_SITE_USER and GWDOCS_SITE_PASSWORD through an "
         "installed Edge or Chrome; needs the `site` extra."
     )
     p = sub.add_parser("site", parents=[common], help=site_help, description=site_help)
@@ -1012,6 +1199,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q.add_argument("--dry-run", action="store_true", help="only report what changed; download and ingest nothing")
     q.add_argument("--browser", choices=BROWSERS, default=BROWSERS[0], help=browser_help)
+    q = site_command(
+        "discover",
+        cmd_site_discover,
+        f"List the English site documents of the followed products, of the followed release or of no release, that no "
+        f"link in {LINKS_FILE} names (neither as its url nor in its etags); paths under self-managed/, portal/ and l10n/ "
+        "are left out. The products and the release given are remembered in the links file and used when none are given; "
+        "the default release is the newest one of the site. Each line gives the URL, the versions, the title and the PDF "
+        "name, or no PDF with the build type. With --import, download the PDFs and ingest them like `gwdocs ingest`; "
+        "a document without remembered product tags is tagged with the products of its catalogue entry. Record a "
+        "confirmed link for each right away (a document already "
+        "linked only gains the ETag of the new URL); documents without a PDF are only listed. Redirects are not "
+        "followed. Exits 1 when a document failed; the others still go on.",
+    )
+    q.add_argument("--product", action="append", metavar="P", help="a product to follow (repeatable), e.g. PolicyCenter; replaces the remembered products")
+    q.add_argument("--release", metavar="R", help="the release to follow, e.g. Revelstoke; replaces the remembered one (an empty value follows the newest)")
+    q.add_argument("--import", dest="do_import", action="store_true", help="download and ingest the PDFs listed and link them")
+    q.add_argument("--limit", type=_limit, metavar="N", help="with --import, import at most N documents (default all)")
+    q.add_argument("--browser", choices=BROWSERS, default=BROWSERS[0], help=browser_help)
+    q.add_argument("--json", action="store_true", help="print the list as JSON")
     return parser
 
 
