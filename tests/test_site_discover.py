@@ -724,3 +724,30 @@ def test_site_update_keeps_the_options_and_finds_the_newer_release_in_a_catalogu
     code, _, err = run(capsys, "site", "update")
     assert (code, problems(err)) == (0, [])
     assert whole_file(library) == {"documents": {DOC: confirmed(etags={LINKED: '"v2"', "cloud/billing/202607": '"n1"'})}, "discover": OPTIONS}
+
+
+def test_discover_json_with_import_keeps_stdout_json_and_reports_progress_on_stderr(library, converter, capsys, site):
+    plugin_site(site)
+    code, out, err = run(capsys, "site", "discover", "--product", "PolicyCenter", "--import", "--json")
+    assert code == 0
+    assert {"cloud/is/202611/gosu", "cloud/is/202611/plugins"} <= {item["url"] for item in json.loads(out)}
+    assert "cloud/is/202611/gosu  downloaded" in err and "cloud/is/202611/gosu  linked to gosu-guide" in err
+    assert "gosu-guide/2026.11_2026-01-01  indexed" in err
+    assert set(stored(library)) == {"gosu-guide", "plugins-guide"}
+
+
+def test_products_assigned_while_a_new_version_converts_are_kept(library, converter, tmp_path, capsys, site, monkeypatch):
+    pdf = test_cli.fake_pdf(tmp_path / "pdfs", DOC, "2026.03")
+    assert run(capsys, "ingest", str(pdf))[0] == 0
+    site.doc("new", "cloud/billing/202611", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.11", products=("BillingCenter", "ClaimCenter"))
+    convert = cli.ingest_pdf
+
+    def ingest_pdf(pdf_path, out_root, pages=None, products=None):
+        assert cli.main(["products", f"{DOC}/2026.03_2026-01-01", "--set", "PolicyCenter"]) == 0
+        return convert(pdf_path, out_root, pages=pages, products=products)
+
+    monkeypatch.setattr(cli, "ingest_pdf", ingest_pdf)
+    code, _, err = run(capsys, "site", "discover", "--product", "BillingCenter", "--import")
+    assert (code, problems(err)) == (0, [])
+    assert product_map(library) == {DOC: ["PolicyCenter"]}
+    assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": ["PolicyCenter"], f"{DOC}/2026.03_2026-01-01": ["PolicyCenter"]}

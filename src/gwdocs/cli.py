@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing, redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
@@ -956,7 +956,12 @@ def _import_discovered(session, library: Path, downloads: list) -> int:
             failures += 1
             continue
         doc_id = read_manifest(version_dir)["doc_id"]
-        if doc_id not in product_map and normalize_products(doc.products):
+        # The map is read again: tags assigned while the PDF converted win over the catalogue's and reach this version.
+        assigned = read_product_map(library).get(doc_id)
+        if assigned is not None:
+            if read_manifest(version_dir).get("products") != assigned:
+                _tag_document(library, version_dir, assigned)
+        elif doc_id not in product_map and normalize_products(doc.products):
             _tag_document(library, version_dir, doc.products)
         _site_note(session, _record_discovered(library, doc_id, doc.url, name, etag))
     return failures
@@ -969,7 +974,8 @@ def cmd_site_discover(args) -> int:
     if args.do_import:
         read_product_map(library)  # a malformed map fails before logging in
     failures = 0
-    with tempfile.TemporaryDirectory(prefix="gwdocs-site-", ignore_cleanup_errors=True) as scratch:
+    with ExitStack() as stack:
+        scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="gwdocs-site-", ignore_cleanup_errors=True))
         downloads: list = []
         with open_site_session(args.browser) as session:
             docs = parse_catalogue(session.json(CATALOGUE_PATH))
@@ -985,6 +991,8 @@ def cmd_site_discover(args) -> int:
                     _site_error(session, doc.url, exc)
                     failures += 1
             _print_discovered(session, found, args.json)
+            if args.json:  # stdout holds the JSON list only: what the import reports goes to stderr
+                stack.enter_context(redirect_stdout(sys.stderr))
             if args.do_import:
                 for doc, name, info, _ in [item for item in found if item[2] is not None][: args.limit]:
                     try:

@@ -136,7 +136,7 @@ remembered in `site-links.json` under `discover` and used when the command is ru
 replace the remembered ones (`--release ""` goes back to the newest release). Without products, given or remembered,
 the command fails before logging in. Each line gives the document URL, its versions, its title and the PDF it serves
 (named after the DITA map of its build record), or `no PDF` with the build type (`yarn` for a Docusaurus site) or
-`no build record`; `--json` prints the list as JSON. Without `--import` nothing is downloaded and only the options are
+`no build record`; `--json` prints the list as JSON (with `--import`, what the import reports then goes to stderr). Without `--import` nothing is downloaded and only the options are
 written.
 
 `site discover --import` downloads each listed PDF (the first `--limit N` of them, default all) into a temporary
