@@ -102,6 +102,9 @@ of the site document's versions and its publication date equals the library revi
 `site update` downloads the PDF and lets its SHA-256 decide whether it is new. It stores the result in
 `library/site-links.json` and prints one row per document: `proposed`, `ambiguous` (with its candidates below it),
 `unmatched` or `confirmed`. A proposal whose site URL carries the credentials is stored as `unmatched`, with a note.
+The site commands write `site-links.json` one at a time, under `site-links.json.lock`, and a command whose link
+entries were read before another command changed the file stops with `changed while this command ran` instead of
+writing over that change; run it again.
 Review the file once: `site confirm` accepts the proposed links of the documents in the library (or of the named
 DOC_IDs), and `site confirm <doc_id> --url <url>` picks the site document of an ambiguous or unmatched one (the
 address `https://docs.guidewire.com` is removed only when `/`, `?` or `#` or nothing follows it). The file can also be

@@ -965,3 +965,59 @@ def test_products_assigned_while_a_new_version_converts_are_kept_as_they_were_se
     assert product_map(library) == {DOC: ["PolicyCenter"]}
     # The new version gets the map as it was before its conversion, like `gwdocs ingest`: nothing is tagged afterwards.
     assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": [], f"{DOC}/2026.03_2026-01-01": ["PolicyCenter"]}
+
+
+# --- one writer at a time, and no write over a change it did not read ---------------------------------
+
+
+def test_write_links_refuses_to_overwrite_a_change_made_since_it_read_the_file(tmp_path):
+    site_links.write_links(tmp_path, {"a-doc": confirmed(url="cloud/a", pdf="A.pdf")})
+    links = site_links.read_links(tmp_path)
+    imported_meanwhile = {"documents": {**links, "b-doc": confirmed(url="cloud/b", pdf="B.pdf")}}
+    links_file(tmp_path).write_text(json.dumps(imported_meanwhile), encoding="utf-8")
+    before = links_file(tmp_path).read_bytes()
+    links["a-doc"]["status"] = "proposed"
+    with pytest.raises(ValueError, match="changed while this command ran; nothing was written, run the command again"):
+        site_links.write_links(tmp_path, links)
+    assert links_file(tmp_path).read_bytes() == before
+
+
+def test_write_discover_keeps_a_link_recorded_after_the_command_read_the_file(tmp_path):
+    site_links.write_links(tmp_path, {"a-doc": confirmed(url="cloud/a", pdf="A.pdf")})
+    links = site_links.read_links(tmp_path)
+    imported_meanwhile = {**links, "b-doc": confirmed(url="cloud/b", pdf="B.pdf", etags={"cloud/b": '"b1"'})}
+    links_file(tmp_path).write_text(json.dumps({"documents": imported_meanwhile}), encoding="utf-8")
+    site_links.write_discover(tmp_path, OPTIONS)
+    assert whole_file(tmp_path) == {"documents": imported_meanwhile, "discover": OPTIONS}
+
+
+@pytest.mark.parametrize("write", [lambda library: site_links.write_links(library, {}), lambda library: site_links.write_discover(library, OPTIONS)])
+def test_a_writer_waits_for_the_lock_of_another_and_gives_up_without_writing(tmp_path, monkeypatch, write):
+    site_links.write_links(tmp_path, {"a-doc": confirmed(url="cloud/a", pdf="A.pdf")})
+    before = links_file(tmp_path).read_bytes()
+    lock = tmp_path / "site-links.json.lock"
+    lock.write_text("", encoding="utf-8")
+    monkeypatch.setattr(site_links, "LOCK_WAIT", 0.2)
+    with pytest.raises(ValueError, match="another gwdocs command is writing it"):
+        write(tmp_path)
+    assert links_file(tmp_path).read_bytes() == before and lock.is_file()
+    lock.unlink()
+    write(tmp_path)
+    assert not lock.exists()
+
+
+def test_site_link_does_not_undo_a_confirmation_made_while_it_probed_the_site(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    write_stored(library, proposals(library))
+    billing_site(site)
+    json_answer = site.json
+
+    def confirm_meanwhile(path):
+        if path == CATALOGUE_PATH:
+            write_stored(library, {DOC: confirmed()})
+        return json_answer(path)
+
+    site.json = confirm_meanwhile
+    code, out, err = run(capsys, "site", "link")
+    assert (code, out) == (1, "") and "changed while this command ran; nothing was written, run the command again" in err
+    assert stored(library) == {DOC: confirmed()}

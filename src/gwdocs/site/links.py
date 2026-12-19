@@ -9,10 +9,17 @@ updated. The file may be edited by hand: a confirmed entry needs `url` (a relati
 file name ending in `.pdf`, the name the download is written under), and `etags` maps URLs to ETag strings (an
 empty one, for a PDF the site served without an ETag, never matches).
 `discover` holds the options `gwdocs site discover` remembers.
+
+Several commands write the file and some run for hours, so every write happens under a lock file
+(`site-links.json.lock`) and a command never writes its link entries over a file that changed since it read it.
 """
 
 import json
+import os
 import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from gwdocs.registry import _write_atomic
@@ -20,15 +27,46 @@ from gwdocs.registry import _write_atomic
 LINKS_FILE = "site-links.json"
 CONFIRMED = "confirmed"
 PROPOSED = "proposed"
+LOCK_WAIT = 10.0  # seconds a writer waits for the lock of another
+
+# The bytes of each links file as this process last read or wrote it, to notice a change made by another command.
+_seen: dict[str, bytes | None] = {}
+
+
+def _raw(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+@contextmanager
+def _lock(path: Path) -> Iterator[None]:
+    """Hold `<file>.lock`, created exclusively, while the file is checked and replaced."""
+    lock = path.with_name(f"{path.name}.lock")
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):
+            if time.monotonic() >= deadline:
+                raise ValueError(f"{path}: another gwdocs command is writing it ({lock.name} exists; remove it if none is running)") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def read_links(library: Path) -> dict[str, dict]:
     """The link entries by doc_id; no file is no links, a malformed one is an error."""
     path = Path(library) / LINKS_FILE
-    if not path.is_file():
+    raw = _seen[str(path.resolve())] = _raw(path)
+    if raw is None:
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except ValueError as exc:
         raise ValueError(f"{path}: not valid JSON ({exc})") from None
     documents = data.get("documents") if isinstance(data, dict) else None
@@ -55,18 +93,26 @@ def _stored_discover(library: Path):
     return data.get("discover", _MISSING)
 
 
-def _write(library: Path, links: dict[str, dict], discover) -> None:
+def _write(library: Path, content, unchanged_since_read: bool) -> None:
+    """Replace the file with `content()`, `(link entries, discover value)`, computed under the lock."""
     path = Path(library) / LINKS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict = {"documents": dict(sorted(links.items()))}
-    if discover is not _MISSING:
-        data["discover"] = discover
-    _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
+    key = str(path.resolve())
+    with _lock(path):
+        if unchanged_since_read and key in _seen and _raw(path) != _seen[key]:
+            raise ValueError(f"{path}: changed while this command ran; nothing was written, run the command again")
+        links, discover = content()
+        data: dict = {"documents": dict(sorted(links.items()))}
+        if discover is not _MISSING:
+            data["discover"] = discover
+        _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
+        _seen[key] = _raw(path)
 
 
 def write_links(library: Path, links: dict[str, dict]) -> None:
-    """Write the link entries, keeping the remembered `discover` options."""
-    _write(library, links, _stored_discover(library))
+    """Write the link entries, keeping the remembered `discover` options; refused when the file changed since
+    this process read it, so entries another command wrote meanwhile are never lost."""
+    _write(library, lambda: (links, _stored_discover(library)), unchanged_since_read=True)
 
 
 def read_discover(library: Path) -> dict:
@@ -85,7 +131,8 @@ def read_discover(library: Path) -> dict:
 
 def write_discover(library: Path, options: dict) -> None:
     """Remember the `site discover` options, keeping the link entries."""
-    _write(library, read_links(library), {"products": list(options["products"]), "release": str(options["release"])})
+    discover = {"products": list(options["products"]), "release": str(options["release"])}
+    _write(library, lambda: (read_links(library), discover), unchanged_since_read=False)  # the entries are read under the lock
 
 
 _RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f"lpt{n}" for n in range(10))})
