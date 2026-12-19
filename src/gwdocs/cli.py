@@ -765,14 +765,20 @@ def _site_fetch(session, doc_id: str, entry: dict, site_ids: dict[str, str], fol
 
 def _store_etags(library: Path, used: dict[str, dict], imported: list[tuple[str, str, str]]) -> None:
     """Store the ETag of each imported PDF in the links file as it is now, since it may have changed during the
-    ingest: only into an entry whose `url` and `pdf` are still the ones the download used."""
+    ingest: only into an entry whose `url` and `pdf` are still the ones the download used. A PDF imported without
+    a validator drops the ETag stored for its URL, which described the PDF it replaced."""
     links = read_links(library)
     changed = False
     for doc_id, url, etag in imported:
         entry = links.get(doc_id)
         if entry is None or entry.get("url") != used[doc_id]["url"] or entry.get("pdf") != used[doc_id]["pdf"]:
             continue
-        entry["etags"] = {**(entry.get("etags") if isinstance(entry.get("etags"), dict) else {}), url: etag}
+        etags = dict(entry.get("etags")) if isinstance(entry.get("etags"), dict) else {}
+        if etag:
+            etags[url] = etag
+        elif etags.pop(url, None) is None:
+            continue
+        entry["etags"] = etags
         changed = True
     if changed:
         write_links(library, links)
@@ -804,7 +810,7 @@ def cmd_site_update(args) -> int:
         if downloads:
             failed = set(_ingest_pdfs(library, [pdf for _, _, _, pdf in downloads], product_map))
             failures += len(failed)
-            imported = [(doc_id, url, etag) for doc_id, url, etag, pdf in downloads if str(pdf) not in failed and etag]
+            imported = [(doc_id, url, etag) for doc_id, url, etag, pdf in downloads if str(pdf) not in failed]
             if imported:
                 _store_etags(library, linked, imported)
     if failures:

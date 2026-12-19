@@ -78,7 +78,9 @@ when a command logs in and are never written to the library, the repository or a
 with a temporary profile, so no cookie outlives the command. Only the Customer Community login (user and password,
 no second factor) is implemented, and the credentials are typed only into a login page on
 `https://community.guidewire.com`; any other page is an error. The lines the commands print hide the credentials, also
-when a URL holds them wholly or partly escaped (`%2B` for `+`).
+when a URL holds them wholly or partly escaped (`%2B` for `+`). Known limits: the user name is not hidden when the
+site itself sends it inside an `ETag` or in a document URL with its letters re-cased and escaped, nor when
+`site-links.json` or a PDF file name already contains it; the password is not involved in any of these.
 
 ```bash
 .venv/Scripts/gwdocs.exe site link                  # propose the site document of each library document

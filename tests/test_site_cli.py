@@ -799,3 +799,17 @@ def test_site_update_skips_a_stale_malformed_link_without_printing_its_url(libra
     assert (code, err) == (0, "")
     assert out.splitlines()[0] == "gone-doc  not in the library: skipped"
     assert "alias" not in (out + err).casefold()
+
+
+def test_a_pdf_imported_without_a_validator_forgets_the_etag_of_the_pdf_it_replaced(library, converter, tmp_path, capsys, answers):
+    version = imported(library, tmp_path, capsys)
+    write_stored(library, {DOC: confirmed()})
+    serve_pdf(answers, NEWER, b"", status=404)
+    first = b"%PDF-fake billing-guide 2026.03 A"
+    second = b"%PDF-fake billing-guide 2026.03 B"
+    for body, headers, etags in [(first, {"etag": '"a"'}, {LINKED: '"a"'}), (second, {}, {}), (first, {"etag": '"a"'}, {LINKED: '"a"'})]:
+        serve_pdf(answers, LINKED, body, headers=headers)
+        code, out, _ = run(capsys, "site", "update")
+        assert code == 0 and out.splitlines()[0].startswith(f"{DOC}  {LINKED}  changed  downloaded")
+        assert (version / "source.pdf").read_bytes() == body
+        assert stored(library)[DOC]["etags"] == etags
