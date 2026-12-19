@@ -398,6 +398,11 @@ def test_a_confirmed_link_whose_etags_are_not_strings_by_url_is_an_error(etags):
     assert str(error.value) == f"{LINKS_FILE}: the confirmed link of a-doc has invalid `etags` {etags!r}: expected an object of ETag strings by URL"
 
 
+def test_a_confirmed_link_accepts_a_url_recorded_with_an_empty_etag():
+    entry = {"status": "confirmed", "url": "cloud/a", "pdf": "A.pdf", "etags": {"cloud/a": "", "cloud/b": '"1"'}}
+    assert confirmed_links({"a-doc": entry}) == {"a-doc": entry}
+
+
 def test_a_confirmed_link_keeps_safe_names_and_paths():
     entry = {"status": "confirmed", "url": "cloud/is/202607/configpc", "pdf": "Config PC..v2.PDF", "etags": {"cloud/is/202607/configpc": '"1"'}}
     assert confirmed_links({"a-doc": entry}) == {"a-doc": entry}

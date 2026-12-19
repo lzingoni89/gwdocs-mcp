@@ -6,7 +6,7 @@ version (`cloud/is/202607/configpc`); its PDF is `<url>/pdf/<name>.pdf`, named l
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
@@ -16,6 +16,9 @@ CATALOGUE_PATH = "/safeConfig/entity/Doc/many/relations?isInProduction=true"
 # Words the site and the PDF covers add or drop freely: "Gosu Reference Guide" is "Gosu Reference" on the site.
 _TITLE_NOISE = frozenset({"guide", "guidewire", "insurancesuite", "the"})
 
+# Old self-managed versions, the legacy portal and translations: not what `site discover` follows.
+EXCLUDED_PREFIXES = ("self-managed", "portal", "l10n")
+
 
 @dataclass(frozen=True)
 class SiteDoc:
@@ -24,6 +27,8 @@ class SiteDoc:
     url: str
     versions: tuple[str, ...]
     language: str
+    products: tuple[str, ...] = ()
+    releases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,17 @@ class PdfInfo:
     url: str
     etag: str
     last_modified: str
+
+
+def _names(entries, key: str | None = None) -> tuple[str, ...]:
+    """The `name` of each entry (of its `key` object when given), without blanks or repeats, in order."""
+    names: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        item = entry.get(key) if key is not None and isinstance(entry, dict) else entry
+        name = item.get("name") if isinstance(item, dict) else None
+        if name and str(name) not in names:
+            names.append(str(name))
+    return tuple(names)
 
 
 def parse_catalogue(payload) -> list[SiteDoc]:
@@ -49,6 +65,7 @@ def parse_catalogue(payload) -> list[SiteDoc]:
             name = version.get("name") if isinstance(version, dict) else None
             if name and name not in versions:
                 versions.append(str(name))
+        platform = item.get("platformProductVersions") or []
         language = item.get("language")
         docs.append(
             SiteDoc(
@@ -57,9 +74,69 @@ def parse_catalogue(payload) -> list[SiteDoc]:
                 url=str(item["url"]).strip("/"),
                 versions=tuple(versions),
                 language=str(language.get("code") or "en") if isinstance(language, dict) else "en",
+                products=_names(platform, "product"),
+                releases=_names(item.get("releases") or []),
             )
         )
     return docs
+
+
+def newest_release(docs: Iterable[SiteDoc]) -> str | None:
+    """The newest release of the catalogue: the site names its releases in alphabetical order (Aspen ... Revelstoke)."""
+    names = {name for doc in docs for name in doc.releases}
+    return max(names, key=lambda name: (name.casefold(), name)) if names else None
+
+
+def build_path(site_id: str) -> str:
+    return f"/api/v2/docs/{quote(site_id, safe='')}/build"
+
+
+def pdf_name(build) -> str | None:
+    """The PDF a document's build record names: its DITA map `root` without the extension, as `.pdf`."""
+    root = build.get("root") if isinstance(build, dict) else None
+    if not isinstance(root, str) or not root:
+        return None
+    return re.sub(r"\.[^./\\]*$", "", root) + ".pdf"
+
+
+def _product_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+def _excluded(url: str) -> bool:
+    return any(url == prefix or url.startswith(f"{prefix}/") for prefix in EXCLUDED_PREFIXES)
+
+
+def _union(rows: list[SiteDoc], field: str) -> tuple[str, ...]:
+    names = list(getattr(rows[0], field))
+    for row in rows[1:]:
+        for name in getattr(row, field):
+            if name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def _merged(rows: list[SiteDoc]) -> SiteDoc:
+    """One document from the catalogue rows of one URL: the first row's id and title, the names of every row."""
+    if len(rows) == 1:
+        return rows[0]
+    return replace(rows[0], versions=_union(rows, "versions"), products=_union(rows, "products"), releases=_union(rows, "releases"))
+
+
+def discoverable(docs: Iterable[SiteDoc], products: Iterable[str], release: str | None, known_urls) -> list[SiteDoc]:
+    """The English documents outside the excluded paths, of `release` or of no release, whose URL is not in
+    `known_urls`, and of one of `products` (ignoring case, spaces and punctuation); ordered by URL. The rows of one
+    URL are one document: the first row's id and title with the products, versions and releases of all of them."""
+    wanted = {_product_key(name) for name in products} - {""}
+    rows: dict[str, list[SiteDoc]] = {}
+    for doc in docs:
+        if doc.language != "en" or _excluded(doc.url) or doc.url in known_urls:
+            continue
+        if doc.releases and release not in doc.releases:
+            continue
+        rows.setdefault(doc.url, []).append(doc)
+    found = [doc for doc in map(_merged, rows.values()) if wanted & {_product_key(name) for name in doc.products}]
+    return sorted(found, key=lambda doc: doc.url)
 
 
 def title_key(title: str) -> str:
