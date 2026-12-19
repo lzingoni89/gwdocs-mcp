@@ -6,7 +6,7 @@ version (`cloud/is/202607/configpc`); its PDF is `<url>/pdf/<name>.pdf`, named l
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
@@ -59,6 +59,12 @@ def parse_catalogue(payload) -> list[SiteDoc]:
     for item in payload:
         if not isinstance(item, dict) or not item.get("id") or not item.get("url"):
             continue
+        versions = []
+        for entry in item.get("platformProductVersions") or []:
+            version = entry.get("version") if isinstance(entry, dict) else None
+            name = version.get("name") if isinstance(version, dict) else None
+            if name and name not in versions:
+                versions.append(str(name))
         platform = item.get("platformProductVersions") or []
         language = item.get("language")
         docs.append(
@@ -66,7 +72,7 @@ def parse_catalogue(payload) -> list[SiteDoc]:
                 id=str(item["id"]),
                 title=str(item.get("title") or ""),
                 url=str(item["url"]).strip("/"),
-                versions=_names(platform, "version"),
+                versions=tuple(versions),
                 language=str(language.get("code") or "en") if isinstance(language, dict) else "en",
                 products=_names(platform, "product"),
                 releases=_names(item.get("releases") or []),
@@ -101,18 +107,35 @@ def _excluded(url: str) -> bool:
     return any(url == prefix or url.startswith(f"{prefix}/") for prefix in EXCLUDED_PREFIXES)
 
 
+def _union(rows: list[SiteDoc], field: str) -> tuple[str, ...]:
+    names = list(getattr(rows[0], field))
+    for row in rows[1:]:
+        for name in getattr(row, field):
+            if name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def _merged(rows: list[SiteDoc]) -> SiteDoc:
+    """One document from the catalogue rows of one URL: the first row's id and title, the names of every row."""
+    if len(rows) == 1:
+        return rows[0]
+    return replace(rows[0], versions=_union(rows, "versions"), products=_union(rows, "products"), releases=_union(rows, "releases"))
+
+
 def discoverable(docs: Iterable[SiteDoc], products: Iterable[str], release: str | None, known_urls) -> list[SiteDoc]:
-    """The English documents outside the excluded paths, of one of `products` (ignoring case, spaces and
-    punctuation), of `release` or of no release, whose URL is not in `known_urls`; ordered by URL."""
+    """The English documents outside the excluded paths, of `release` or of no release, whose URL is not in
+    `known_urls`, and of one of `products` (ignoring case, spaces and punctuation); ordered by URL. The rows of one
+    URL are one document: the first row's id and title with the products, versions and releases of all of them."""
     wanted = {_product_key(name) for name in products} - {""}
-    found = []
+    rows: dict[str, list[SiteDoc]] = {}
     for doc in docs:
         if doc.language != "en" or _excluded(doc.url) or doc.url in known_urls:
             continue
         if doc.releases and release not in doc.releases:
             continue
-        if wanted & {_product_key(name) for name in doc.products}:
-            found.append(doc)
+        rows.setdefault(doc.url, []).append(doc)
+    found = [doc for doc in map(_merged, rows.values()) if wanted & {_product_key(name) for name in doc.products}]
     return sorted(found, key=lambda doc: doc.url)
 
 

@@ -6,7 +6,8 @@
 
 `status` is `proposed`, `ambiguous` (with `candidates`), `unmatched` or `confirmed`; only confirmed links are
 updated. The file may be edited by hand: a confirmed entry needs `url` (a relative site path) and `pdf` (a single
-file name ending in `.pdf`, the name the download is written under), and `etags` maps URLs to ETag strings.
+file name ending in `.pdf`, the name the download is written under), and `etags` maps URLs to ETag strings (an
+empty one, for a PDF the site served without an ETag, never matches).
 `discover` holds the options `gwdocs site discover` remembers.
 """
 
@@ -40,12 +41,18 @@ _MISSING = object()
 
 
 def _stored_discover(library: Path):
-    """The `discover` value of the file as it is, or `_MISSING`; an unreadable file has none."""
+    """The `discover` value of the file as it is, or `_MISSING` when there is no file or no `discover` key; a file
+    that cannot be read or parsed is an error, so remembered options are never taken for absent ones."""
+    path = Path(library) / LINKS_FILE
     try:
-        data = json.loads((Path(library) / LINKS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return _MISSING
-    return data["discover"] if isinstance(data, dict) and "discover" in data else _MISSING
+    except ValueError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc})") from None
+    if not isinstance(data, dict):
+        raise ValueError(f'{path}: expected {{"documents": {{"<doc_id>": {{...}}}}}}')
+    return data.get("discover", _MISSING)
 
 
 def _write(library: Path, links: dict[str, dict], discover) -> None:
@@ -108,6 +115,14 @@ def is_site_path(url) -> bool:
     return all(segment not in ("", ".", "..") for segment in url.split("/"))
 
 
+def check_etags(where: str, etags, show_values: bool = True) -> dict[str, str]:
+    """`etags` when it maps URLs to ETag strings; otherwise an error about `where` (the value left out unless shown)."""
+    if not isinstance(etags, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in etags.items()):
+        shown = f" {etags!r}" if show_values else ""
+        raise ValueError(f"{where} has invalid `etags`{shown}: expected an object of ETag strings by URL")
+    return etags
+
+
 def confirmed_links(links: dict[str, dict], show_values: bool = True) -> dict[str, dict]:
     """The confirmed entries; one that cannot be updated safely is an error naming the document.
 
@@ -128,8 +143,6 @@ def confirmed_links(links: dict[str, dict], show_values: bool = True) -> dict[st
             raise ValueError(f"{where} has an invalid `url`{shown(entry['url'])}: expected a relative site path such as cloud/is/202607/configpc")
         if not is_pdf_name(entry["pdf"]):
             raise ValueError(f"{where} has an invalid `pdf`{shown(entry['pdf'])}: expected a single file name ending in .pdf")
-        etags = entry.get("etags", {})
-        if not isinstance(etags, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in etags.items()):
-            raise ValueError(f"{where} has invalid `etags`{shown(etags)}: expected an object of ETag strings by URL")
+        check_etags(where, entry.get("etags", {}), show_values)
         result[doc_id] = entry
     return result

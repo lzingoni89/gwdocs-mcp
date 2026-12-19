@@ -134,22 +134,28 @@ followed release is the newest one of the site (its releases are named in alphab
 picked up without changing anything) unless `--release NAME` names one. `--product` (repeatable) and `--release` are
 remembered in `site-links.json` under `discover` and used when the command is run without them; given again, they
 replace the remembered ones (`--release ""` goes back to the newest release). Without products, given or remembered,
-the command fails before logging in. Each line gives the document URL, its versions, its title and the PDF it serves
+the command fails before logging in; names that are blank or only punctuation count as no products. The catalogue rows
+of one URL are one document (the first row's id and title, the products of all of them), listed, downloaded and
+counted once. Each line gives the document URL, its versions, its title and the PDF it serves
 (named after the DITA map of its build record), or `no PDF` with the build type (`yarn` for a Docusaurus site) or
 `no build record`; `--json` prints the list as JSON (with `--import`, what the import reports then goes to stderr). Without `--import` nothing is downloaded and only the options are
 written.
 
 `site discover --import` downloads each listed PDF (the first `--limit N` of them, default all) into a temporary
-folder outside the library and ingests it like `gwdocs ingest` without `--product`, so a document the library already
-knows keeps the tags of `products.json`. Only a document without an entry in `products.json` is tagged with the
-products the catalogue names for it, as `gwdocs products <version_key> --set ...` does. Right after each
+folder outside the library and, before ingesting it, reads from its cover the `doc_id` the ingest will give it. A
+document the library does not hold yet (no version of that `doc_id` and no entry in `products.json`) is ingested
+with the products the catalogue names for it, as `gwdocs ingest --product ...` does; any other is ingested like
+`gwdocs ingest` without `--product`, so its tags stay as `products.json` and its versions have them, and nothing
+about them is written afterwards. A PDF whose cover cannot be read is an error for that document. Right after each
 ingest it records a `confirmed` link in `site-links.json` with the document URL, the PDF name and the PDF's `ETag`
-(when the site sent one), so an interrupted run keeps what it finished and `site update` keeps the document current.
-A PDF that produces a document already linked (a document shared by several products, or another release of a linked
-one) only adds its `ETag` under the new URL to that link, whose `url` stays as it was; a PDF the library already holds
-is not converted again and is still linked. Documents without a PDF are only listed: importing them from HTML is not
+(an empty one when the site sent none, which never matches, so `site update` still downloads it), so an interrupted
+run keeps what it finished and `site update` keeps the document current. A PDF that produces a document already
+linked (a document shared by several products, or another release of a linked one) only adds its URL and `ETag`
+(empty when the site sent none) to that link's `etags`, whose `url` stays as it was, so the URL is not listed again;
+a link whose `etags` is not an object of strings is reported as an error for that document and left as it is. A PDF
+the library already holds is not converted again and is still linked. Documents without a PDF are only listed: importing them from HTML is not
 implemented. A build record whose PDF name is not a single `.pdf` file name, a catalogue URL that is not a relative site
-path, or a document whose URL, PDF name or `ETag` carries the credentials is reported as an error for that document
+path, or a document whose URL, PDF name, `ETag` or catalogue product names carry the credentials is reported as an error for that document
 and skipped; redirects are not followed. One failing document does not stop the others; the command then exits 1.
 
 The downloaded PDFs and the library hold licensed Guidewire content: automated download depends on the terms of your

@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 import test_cli
@@ -10,7 +11,6 @@ from test_site import ALIAS, PASSWORD, FakeRequest, FakeResponse
 from test_site_cli import LINKED, PUBLISHED, FakeSite, billing_site, confirmed, imported, links_file, problems, proposals, stored, write_stored
 
 from gwdocs import cli
-from gwdocs.registry import read_manifest
 from gwdocs.site import catalogue
 from gwdocs.site import links as site_links
 from gwdocs.site.catalogue import CATALOGUE_PATH, SITE, SiteDoc, parse_catalogue, pdf_url
@@ -20,6 +20,8 @@ library, converter = test_cli.library, test_cli.converter
 
 NO_PRODUCTS = "error: name the products to follow with --product, for example --product PolicyCenter\n"
 OPTIONS = {"products": ["PolicyCenter"], "release": ""}
+CREDENTIALS = "its site URL, PDF name, ETag or product names carry the credentials; not imported"
+READ_COVER = getattr(cli, "pdf_doc_id", None)
 
 
 def build_path(site_id: str) -> str:
@@ -85,6 +87,37 @@ def site(monkeypatch) -> DiscoverSite:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def covers(monkeypatch) -> list[Path]:
+    """Replace the cover reading: a fake PDF `%PDF-fake <doc_id> <release>` gets `<doc_id>`; any other file is read
+    by the real one."""
+    calls: list[Path] = []
+
+    def pdf_doc_id(pdf_path):
+        calls.append(Path(pdf_path))
+        data = Path(pdf_path).read_bytes()
+        if not data.startswith(b"%PDF-fake "):
+            return READ_COVER(pdf_path)
+        return data.decode().split(" ")[1]
+
+    monkeypatch.setattr(cli, "pdf_doc_id", pdf_doc_id, raising=False)
+    return calls
+
+
+@pytest.fixture
+def received(converter, monkeypatch) -> list[tuple[str, object]]:
+    """`(doc_id, products)` of each conversion the fake converter was asked for."""
+    calls: list[tuple[str, object]] = []
+    convert = cli.ingest_pdf
+
+    def ingest_pdf(pdf_path, out_root, pages=None, products=None):
+        calls.append((Path(pdf_path).read_bytes().decode().split(" ")[1], products))
+        return convert(pdf_path, out_root, pages=pages, products=products)
+
+    monkeypatch.setattr(cli, "ingest_pdf", ingest_pdf)
+    return calls
+
+
 def whole_file(library) -> dict:
     return json.loads(links_file(library).read_text(encoding="utf-8"))
 
@@ -143,8 +176,23 @@ def test_parse_catalogue_reads_the_products_and_the_releases_of_a_document():
     ]
 
 
-def site_doc(url, products=("PolicyCenter",), releases=("Revelstoke",), language="en") -> SiteDoc:
-    return SiteDoc(id=f"id-{url}", title="T", url=url, versions=(), language=language, products=tuple(products), releases=tuple(releases))
+@pytest.mark.parametrize(
+    ("platform", "versions"),
+    [
+        ([{"version": {"name": 2026}}, {"version": {"name": 2026}}], ("2026", "2026")),
+        ([{"version": {"name": "2026"}}, {"version": {"name": 2026}}], ("2026", "2026")),
+        ([{"version": {"name": 2026}}, {"version": {"name": "2026"}}], ("2026",)),
+        ([{"version": {"name": "2026.11"}}, {"version": {"name": "2026.11"}}], ("2026.11",)),
+        ([{"version": {"name": 0}}, {"version": {"name": ""}}, {"version": "2026"}, "x"], ()),
+        ({"version": {"name": "x"}}, ()),
+    ],
+)
+def test_parse_catalogue_keeps_the_versions_as_the_base_read_them(platform, versions):
+    assert parse_catalogue([{"id": "a", "url": "cloud/a", "platformProductVersions": platform}])[0].versions == versions
+
+
+def site_doc(url, products=("PolicyCenter",), releases=("Revelstoke",), language="en", site_id=None, title="T", versions=()) -> SiteDoc:
+    return SiteDoc(id=site_id or f"id-{url}", title=title, url=url, versions=tuple(versions), language=language, products=tuple(products), releases=tuple(releases))
 
 
 def test_newest_release_is_the_alphabetically_last_release_name():
@@ -201,6 +249,22 @@ def test_discoverable_without_a_release_keeps_only_documents_without_one():
     assert [doc.url for doc in catalogue.discoverable(docs, ["PolicyCenter"], None, set())] == ["cloud/a"]
 
 
+def test_discoverable_merges_the_rows_of_one_url():
+    docs = [
+        site_doc("cloud/b", products=("Jutro",), site_id="b-jutro", title="B first", versions=("2026.11",)),
+        site_doc("cloud/a", products=("PolicyCenter",), site_id="a-pc", title="A first", versions=("2026.11",)),
+        site_doc("cloud/a", products=("ClaimCenter", "PolicyCenter"), site_id="a-cc", title="A second", versions=("2026.11", "latest")),
+        site_doc("cloud/a", products=("BillingCenter",), site_id="a-qusar", releases=("Qusar",)),
+        site_doc("cloud/b", products=("PolicyCenter",), site_id="b-pc", title="B second"),
+        site_doc("cloud/c", products=("Jutro",)),
+    ]
+    found = catalogue.discoverable(docs, ["PolicyCenter"], "Revelstoke", set())
+    assert found == [
+        SiteDoc(id="a-pc", title="A first", url="cloud/a", versions=("2026.11", "latest"), language="en", products=("PolicyCenter", "ClaimCenter"), releases=("Revelstoke",)),
+        SiteDoc(id="b-jutro", title="B first", url="cloud/b", versions=("2026.11",), language="en", products=("Jutro", "PolicyCenter"), releases=("Revelstoke",)),
+    ]
+
+
 # --- session ---------------------------------------------------------------------------------------
 
 BUILD_URL = SITE + "/api/v2/docs/x/build"
@@ -249,6 +313,23 @@ def test_write_links_without_options_writes_the_documents_only(tmp_path):
     assert list(whole_file(tmp_path)) == ["documents"]
 
 
+@pytest.mark.parametrize("text", [b"{not json", b'{"documents": {}, "discover": {"products": ["\xff"]}}', b"[]"])
+def test_write_links_refuses_a_file_it_cannot_read_and_writes_nothing(tmp_path, text):
+    links_file(tmp_path).write_bytes(text)
+    with pytest.raises(ValueError, match="site-links.json"):
+        site_links.write_links(tmp_path, {"a-doc": confirmed(url="cloud/a", pdf="A.pdf")})
+    assert links_file(tmp_path).read_bytes() == text and sorted(p.name for p in tmp_path.iterdir()) == ["site-links.json"]
+
+
+@pytest.mark.parametrize("text", [None, '{"documents": {}}', '{"documents": {"old": {"status": "unmatched", "pdf": "O.pdf"}}}'])
+def test_write_links_without_remembered_options_writes_the_documents_only(tmp_path, text):
+    if text is not None:
+        links_file(tmp_path).write_text(text, encoding="utf-8")
+    documents = {"a-doc": confirmed(url="cloud/a", pdf="A.pdf")}
+    site_links.write_links(tmp_path, documents)
+    assert links_file(tmp_path).read_text(encoding="utf-8") == json.dumps({"documents": documents}, ensure_ascii=False, indent=2)
+
+
 @pytest.mark.parametrize("discover", [[], {"products": "PolicyCenter", "release": ""}, {"products": [3], "release": ""}, {"products": [], "release": 3}])
 def test_malformed_discover_options_are_an_error(tmp_path, discover):
     links_file(tmp_path).write_text(json.dumps({"documents": {}, "discover": discover}), encoding="utf-8")
@@ -264,6 +345,19 @@ def test_discover_without_products_fails_before_logging_in(library, capsys, site
     assert run(capsys, "site", "discover") == (1, "", NO_PRODUCTS)
     assert run(capsys, "site", "discover", "--release", "Revelstoke") == (1, "", NO_PRODUCTS)
     assert site.sessions == [] and not links_file(library).exists()
+
+
+@pytest.mark.parametrize(
+    ("remembered", "argv"),
+    [([" ", "--"], []), ([" ", "--"], ["--import"]), ([""], ["--release", "Revelstoke"]), (["PolicyCenter"], ["--product", " ", "--product", "."])],
+)
+def test_products_that_normalize_to_nothing_are_no_products(library, capsys, site, remembered, argv):
+    library.mkdir(parents=True)
+    links_file(library).write_text(json.dumps({"documents": {}, "discover": {"products": remembered, "release": ""}}), encoding="utf-8")
+    before = links_file(library).read_bytes()
+    revelstoke_site(site)
+    assert run(capsys, "site", "discover", *argv) == (1, "", NO_PRODUCTS)
+    assert site.sessions == [] and links_file(library).read_bytes() == before
 
 
 def test_discover_lists_the_documents_the_library_does_not_hold_and_imports_nothing(library, converter, tmp_path, capsys, site):
@@ -384,12 +478,42 @@ def test_discover_import_ingests_each_pdf_tags_its_products_and_links_it(library
         "plugins-guide/2026.11_2026-01-01": ["PolicyCenter", "ClaimCenter", "BillingCenter"],
     }
     assert stored(library) == {
-        "gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf"),
+        "gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf", etags={"cloud/is/202611/gosu": ""}),
         "plugins-guide": confirmed(url="cloud/is/202611/plugins", pdf="Plugins.pdf", etags={"cloud/is/202611/plugins": '"r1"'}),
     }
 
     assert run(capsys, "site", "discover", "--import") == (0, "cloud/is/202611/api  2026.11  API  no PDF (yarn)\n", "")
     assert len(converter) == 2
+
+
+def test_site_update_downloads_again_a_url_recorded_without_an_etag(library, converter, capsys, site):
+    plugin_site(site)
+    assert run(capsys, "site", "discover", "--product", "PolicyCenter", "--import", "--limit", "1")[0] == 0
+    assert stored(library) == {"gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf", etags={"cloud/is/202611/gosu": ""})}
+    assert site_links.confirmed_links(site_links.read_links(library)) == stored(library)
+
+    code, out, err = run(capsys, "site", "update")
+
+    assert (code, problems(err)) == (0, [])
+    assert out.splitlines()[0] == f"gosu-guide  cloud/is/202611/gosu  changed  downloaded {len(b'%PDF-fake gosu-guide 2026.11')} bytes"
+    assert site.downloads == [pdf_url("cloud/is/202611/gosu", "Gosu.pdf")] * 2 and len(converter) == 1
+
+
+def test_discover_downloads_and_tags_once_the_rows_of_one_url(library, received, capsys, site):
+    plugins = "cloud/is/202611/plugins"
+    site.doc("plugins-pc", plugins, "Plugins", root="Plugins.ditamap", body=b"%PDF-fake plugins-guide 2026.11", products=("PolicyCenter",))
+    site.doc("plugins-cc", plugins, "Plugins for claims", root="Plugins.ditamap", body=b"%PDF-fake plugins-guide 2026.11", products=("ClaimCenter", "PolicyCenter"))
+    site.doc("z", "cloud/z", "Z", root="Z.ditamap", body=b"%PDF-fake z-guide 2026.11")
+
+    code, out, err = run(capsys, "site", "discover", "--product", "PolicyCenter", "--import", "--limit", "2")
+
+    assert (code, problems(err)) == (0, [])
+    assert out.splitlines()[:2] == [f"{plugins}  2026.11  Plugins  Plugins.pdf", "cloud/z  2026.11  Z  Z.pdf"]
+    assert site.build_requests == [build_path("plugins-pc"), build_path("z")]
+    assert site.downloads == [pdf_url(plugins, "Plugins.pdf"), pdf_url("cloud/z", "Z.pdf")]
+    assert received == [("plugins-guide", ["PolicyCenter", "ClaimCenter"]), ("z-guide", ["PolicyCenter"])]
+    assert product_map(library) == {"plugins-guide": ["PolicyCenter", "ClaimCenter"], "z-guide": ["PolicyCenter"]}
+    assert list(stored(library)) == ["plugins-guide", "z-guide"]
 
 
 def test_discover_import_limit_imports_the_first_documents_with_a_pdf(library, converter, tmp_path, capsys, site):
@@ -423,9 +547,35 @@ def test_discover_import_adds_only_the_etag_to_a_document_already_linked(library
     assert lines[-4].startswith(f"{DOC}/2026.11_2026-01-01  indexed")
     assert lines[-3] == f"cloud/billing/202611  ETag recorded in the link of {DOC}"
     assert lines[-2].startswith(f"{DOC}/2026.11_2026-01-01  unchanged")
-    assert lines[-1] == f"cloud/billing/pc/202611  {DOC} is already linked; the site sent no ETag to record"
-    assert stored(library) == {DOC: confirmed(etags={LINKED: '"v1"', "cloud/billing/202611": '"r1"'})}
+    assert lines[-1] == f"cloud/billing/pc/202611  recorded in the link of {DOC} without an ETag"
+    assert stored(library) == {DOC: confirmed(etags={LINKED: '"v1"', "cloud/billing/202611": '"r1"', "cloud/billing/pc/202611": ""})}
     assert set(listed(capsys)) == {f"{DOC}/2026.11_2026-01-01", f"{DOC}/2026.03_2026-01-01"}
+
+    assert run(capsys, "site", "discover", "--import") == (0, "", "")
+    assert len(site.downloads) == 2
+
+
+@pytest.mark.parametrize(
+    ("link", "where"),
+    [
+        ({**confirmed(), "etags": []}, "the confirmed link"),
+        ({**confirmed(), "etags": "x"}, "the confirmed link"),
+        ({**confirmed(), "etags": {LINKED: 1}}, "the confirmed link"),
+        ({**confirmed(), "etags": {LINKED: None}}, "the confirmed link"),
+        ({"status": "ambiguous", "pdf": "BillingGuide.pdf", "etags": ["sample"]}, "the link"),
+    ],
+)
+def test_an_existing_link_with_malformed_etags_is_an_error_for_that_document(library, converter, tmp_path, capsys, site, link, where):
+    imported(library, tmp_path, capsys)
+    links_file(library).write_text(json.dumps({"documents": {DOC: link}, "discover": {"products": ["BillingCenter"], "release": ""}}), encoding="utf-8")
+    before = links_file(library).read_bytes()
+    site.doc("billing", "cloud/billing/202611", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.11", products=("BillingCenter",))
+
+    code, _, err = run(capsys, "site", "discover", "--import")
+
+    assert code == 1
+    assert problems(err) == [f"error: cloud/billing/202611: site-links.json: {where} of {DOC} has invalid `etags`: expected an object of ETag strings by URL", "1 failed"]
+    assert links_file(library).read_bytes() == before
 
 
 def test_discover_import_links_a_pdf_the_library_already_holds(library, converter, tmp_path, capsys, site):
@@ -437,7 +587,8 @@ def test_discover_import_links_a_pdf_the_library_already_holds(library, converte
     assert (code, problems(err)) == (0, [])
     assert out.splitlines()[-2].startswith(f"{DOC}/2026.03_2026-01-01  unchanged") and len(converter) == 1
     assert stored(library) == {DOC: confirmed(url="cloud/billing/202611", etags={"cloud/billing/202611": '"r1"'})}
-    assert listed(capsys)[f"{DOC}/2026.03_2026-01-01"]["products"] == ["BillingCenter"]
+    assert listed(capsys)[f"{DOC}/2026.03_2026-01-01"]["products"] == []
+    assert not (library / "products.json").exists()
 
 
 def test_one_failing_document_does_not_stop_the_others(library, converter, tmp_path, capsys, site):
@@ -506,7 +657,7 @@ def test_an_interrupted_import_keeps_the_links_it_finished(library, converter, c
     with pytest.raises(KeyboardInterrupt):
         cli.main(["site", "discover", "--product", "PolicyCenter", "--import"])
     capsys.readouterr()
-    assert stored(library) == {"gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf")}
+    assert stored(library) == {"gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf", etags={"cloud/is/202611/gosu": ""})}
 
 
 def test_discover_import_keeps_a_link_changed_while_it_converted(library, converter, capsys, site, monkeypatch):
@@ -525,7 +676,7 @@ def test_discover_import_keeps_a_link_changed_while_it_converted(library, conver
     assert (code, problems(err)) == (0, [])
     assert stored(library) == {
         **meanwhile,
-        "gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf"),
+        "gosu-guide": confirmed(url="cloud/is/202611/gosu", pdf="Gosu.pdf", etags={"cloud/is/202611/gosu": ""}),
         "plugins-guide": confirmed(url="cloud/is/202611/plugins", pdf="Plugins.pdf", etags={"cloud/is/202611/plugins": '"r1"'}),
     }
     assert whole_file(library)["discover"] == OPTIONS
@@ -547,17 +698,27 @@ def product_map(library) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
-def test_a_new_document_gets_the_products_of_the_catalogue(library, converter, capsys, site):
+def tag_files(library) -> dict[str, bytes | None]:
+    """The bytes of `products.json` and of every manifest, by path inside the library."""
+    files = [library / "products.json", *sorted(library.glob("*/*/manifest.json"))]
+    return {path.relative_to(library).as_posix(): path.read_bytes() if path.is_file() else None for path in files}
+
+
+def test_a_new_document_is_ingested_with_the_products_of_the_catalogue(library, received, covers, capsys, site):
     site.doc("ig", "cloud/ig/202611/guide", "IG", root="IG.ditamap", body=b"%PDF-fake ig-guide 2026.11", products=("Integration Gateway", "App Events"))
     code, _, err = run(capsys, "site", "discover", "--product", "IntegrationGateway", "--import")
     assert (code, problems(err)) == (0, [])
+    assert received == [("ig-guide", ["IntegrationGateway", "AppEvents"])] and [pdf.name for pdf in covers] == ["IG.pdf"]
     assert product_map(library) == {"ig-guide": ["IntegrationGateway", "AppEvents"]}
     assert {key: d["products"] for key, d in listed(capsys).items()} == {"ig-guide/2026.11_2026-01-01": ["IntegrationGateway", "AppEvents"]}
 
 
-def test_a_document_already_tagged_keeps_its_tags_whatever_the_catalogue_says(library, converter, tmp_path, capsys, site):
+@pytest.mark.parametrize("tags", [[], ["PolicyCenter"]])
+def test_a_document_the_library_holds_is_ingested_without_products_and_its_tags_stay_as_they_are(library, received, tmp_path, capsys, site, tags):
     pdf = test_cli.fake_pdf(tmp_path / "pdfs", DOC, "2026.03")
-    assert run(capsys, "ingest", str(pdf), "--product", "PolicyCenter")[0] == 0
+    assert run(capsys, "ingest", str(pdf), *[arg for tag in tags for arg in ("--product", tag)])[0] == 0
+    received.clear()
+    before = tag_files(library)
     site.doc("new", "cloud/billing/202611", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.11", products=("BillingCenter", "ClaimCenter"))
     site.doc("same", "cloud/billing/same", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.03 ", products=("BillingCenter",))
 
@@ -565,9 +726,48 @@ def test_a_document_already_tagged_keeps_its_tags_whatever_the_catalogue_says(li
 
     assert (code, problems(err)) == (0, [])
     assert f"{DOC}/2026.11_2026-01-01  indexed" in out and f"{DOC}/2026.03_2026-01-01  unchanged" in out
-    assert product_map(library) == {DOC: ["PolicyCenter"]}
-    assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": ["PolicyCenter"], f"{DOC}/2026.03_2026-01-01": ["PolicyCenter"]}
-    assert read_manifest(library / DOC / "2026.11_2026-01-01")["products"] == read_manifest(library / DOC / "2026.03_2026-01-01")["products"] == ["PolicyCenter"]
+    assert received == [(DOC, None)]
+    assert {path: data for path, data in tag_files(library).items() if path in before} == before
+    assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": tags, f"{DOC}/2026.03_2026-01-01": tags}
+
+
+def test_a_document_named_in_products_json_without_a_version_is_ingested_without_products(library, received, capsys, site):
+    library.mkdir(parents=True)
+    (library / "products.json").write_text(json.dumps({DOC: ["PolicyCenter"]}), encoding="utf-8")
+    before = (library / "products.json").read_bytes()
+    site.doc("new", "cloud/billing/202611", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.11", products=("BillingCenter",))
+
+    code, _, err = run(capsys, "site", "discover", "--product", "BillingCenter", "--import")
+
+    assert (code, problems(err)) == (0, [])
+    assert received == [(DOC, None)] and (library / "products.json").read_bytes() == before
+    assert listed(capsys)[f"{DOC}/2026.11_2026-01-01"]["products"] == ["PolicyCenter"]
+
+
+def test_a_pdf_whose_cover_cannot_be_read_is_an_error_for_that_document(library, converter, capsys, site):
+    site.doc("bad", "cloud/bad", "Bad", root="Bad.ditamap", body=b"%PDF-1.7 not a whole PDF")
+    site.doc("good", "cloud/good", "Good", root="Good.ditamap", body=b"%PDF-fake good-doc 2026.11")
+
+    code, out, err = run(capsys, "site", "discover", "--product", "PolicyCenter", "--import")
+
+    assert code == 1
+    errors = problems(err)
+    assert errors[0].startswith("error: cloud/bad: cannot read the cover of Bad.pdf: FileDataError: ") and errors[1:] == ["1 failed"]
+    assert [pdf.name for pdf in converter] == ["Good.pdf"]
+    assert out.splitlines()[-1] == "cloud/good  linked to good-doc"
+    assert list(stored(library)) == ["good-doc"] and product_map(library) == {"good-doc": ["PolicyCenter"]}
+
+
+def test_pdf_doc_id_is_the_doc_id_the_pipeline_reads_from_the_cover(tmp_path):
+    import pymupdf
+
+    named, unnamed = tmp_path / "Named.pdf", tmp_path / "Plain Guide.pdf"
+    for path, text in ((named, "Document Name: Plugin Guide"), (unnamed, "no cover fields")):
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), text)
+            pdf.save(path)
+    assert READ_COVER(named) == "plugin-guide"
+    assert READ_COVER(unnamed) == "plain-guide"
 
 
 def test_a_new_document_whose_catalogue_entry_names_no_product_gets_no_tags(library, converter, capsys, site, monkeypatch):
@@ -579,18 +779,6 @@ def test_a_new_document_whose_catalogue_entry_names_no_product_gets_no_tags(libr
     assert product_map(library) == {}
     assert listed(capsys)["none-guide/2026.11_2026-01-01"]["products"] == []
     assert list(stored(library)) == ["none-guide"]
-
-
-def test_gwdocs_products_keeps_its_output_and_retags_every_version(library, converter, tmp_path, capsys):
-    for release in ("2026.03", "2026.07"):
-        assert run(capsys, "ingest", str(test_cli.fake_pdf(tmp_path / "pdfs", DOC, release)))[0] == 0
-    code, out, err = run(capsys, "products", f"{DOC}/2026.07_2026-01-01", "--set", "policy center", "Kafka")
-    assert (code, out, err) == (0, f"{DOC}/2026.07_2026-01-01: products = PolicyCenter, Kafka\nalso tagged 1 other version(s) of {DOC}\n", "")
-    assert product_map(library) == {DOC: ["PolicyCenter", "Kafka"]}
-    assert {key: d["products"] for key, d in listed(capsys).items()} == {
-        f"{DOC}/2026.07_2026-01-01": ["PolicyCenter", "Kafka"],
-        f"{DOC}/2026.03_2026-01-01": ["PolicyCenter", "Kafka"],
-    }
 
 
 # --- the real session ------------------------------------------------------------------------------
@@ -647,12 +835,22 @@ def test_discover_hides_the_credentials_and_never_stores_them(library, converter
 
     code, out, err = run(capsys, "site", "discover", "--import")
     assert code == 1 and "alias" not in (out + err).casefold()
-    assert problems(err) == [
-        "error: cloud/<redacted>/202611: its site URL, PDF name or ETag carries the credentials; not imported",
-        "error: cloud/plain: its site URL, PDF name or ETag carries the credentials; not imported",
-        "2 failed",
-    ]
+    assert problems(err) == [f"error: cloud/<redacted>/202611: {CREDENTIALS}", f"error: cloud/plain: {CREDENTIALS}", "2 failed"]
     assert len(converter) == 0 and "alias" not in links_file(library).read_text(encoding="utf-8").casefold()
+
+
+def test_discover_imports_no_document_whose_catalogue_product_names_carry_the_credentials(library, converter, capsys, secret_answers):
+    serve(secret_answers, CATALOGUE_PATH, payload=[entry("team", "cloud/team", "Team", products=("PolicyCenter", f"Team of {ALIAS}")), entry("plain", "cloud/plain", "Plain")])
+    for name in ("team", "plain"):
+        serve(secret_answers, build_path(name), payload={"root": f"{name.title()}.ditamap"})
+        serve(secret_answers, f"/cloud/{name}/pdf/{name.title()}.pdf", body=f"%PDF-fake {name}-doc 2026.11".encode(), headers={"etag": '"t1"'})
+
+    code, out, err = run(capsys, "site", "discover", "--product", "PolicyCenter", "--import")
+
+    assert code == 1 and "alias" not in (out + err).casefold()
+    assert problems(err) == [f"error: cloud/team: {CREDENTIALS}", "1 failed"]
+    assert [pdf.name for pdf in converter] == ["Plain.pdf"] and list(stored(library)) == ["plain-doc"]
+    assert all("alias" not in path.read_text(encoding="utf-8").casefold() for path in (links_file(library), library / "products.json"))
 
 
 # --- help ----------------------------------------------------------------------------------------
@@ -702,6 +900,17 @@ def test_site_link_keeps_the_options_and_proposes_from_a_catalogue_with_products
     }
 
 
+def test_site_link_json_keeps_a_version_number_repeated_in_the_catalogue(library, converter, tmp_path, capsys, site):
+    imported(library, tmp_path, capsys)
+    site.catalogue.append({"id": "billing", "title": "Billing", "url": f"/{LINKED}/", "platformProductVersions": [{"version": {"name": 2026}}, {"version": {"name": 2026}}]})
+    site.pdfs[(LINKED, "BillingGuide.pdf")] = ('"b1"', PUBLISHED, b"%PDF-")
+    code, out, err = run(capsys, "site", "link", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {
+        DOC: {"status": "proposed", "site_id": "billing", "url": LINKED, "title": "Billing", "versions": ["2026", "2026"], "pdf": "BillingGuide.pdf", "etags": {}}
+    }
+
+
 def test_site_confirm_keeps_the_options(library, converter, tmp_path, capsys):
     imported(library, tmp_path, capsys)
     documents = proposals(library)
@@ -736,18 +945,23 @@ def test_discover_json_with_import_keeps_stdout_json_and_reports_progress_on_std
     assert set(stored(library)) == {"gosu-guide", "plugins-guide"}
 
 
-def test_products_assigned_while_a_new_version_converts_are_kept(library, converter, tmp_path, capsys, site, monkeypatch):
+def test_products_assigned_while_a_new_version_converts_are_kept_as_they_were_set(library, converter, tmp_path, capsys, site, monkeypatch):
     pdf = test_cli.fake_pdf(tmp_path / "pdfs", DOC, "2026.03")
     assert run(capsys, "ingest", str(pdf))[0] == 0
     site.doc("new", "cloud/billing/202611", "Billing", root="BillingGuide.ditamap", body=b"%PDF-fake billing-guide 2026.11", products=("BillingCenter", "ClaimCenter"))
     convert = cli.ingest_pdf
+    assigned = {}
 
     def ingest_pdf(pdf_path, out_root, pages=None, products=None):
+        assert products is None
         assert cli.main(["products", f"{DOC}/2026.03_2026-01-01", "--set", "PolicyCenter"]) == 0
+        assigned.update(tag_files(library))
         return convert(pdf_path, out_root, pages=pages, products=products)
 
     monkeypatch.setattr(cli, "ingest_pdf", ingest_pdf)
     code, _, err = run(capsys, "site", "discover", "--product", "BillingCenter", "--import")
     assert (code, problems(err)) == (0, [])
+    assert {path: data for path, data in tag_files(library).items() if path in assigned} == assigned
     assert product_map(library) == {DOC: ["PolicyCenter"]}
-    assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": ["PolicyCenter"], f"{DOC}/2026.03_2026-01-01": ["PolicyCenter"]}
+    # The new version gets the map as it was before its conversion, like `gwdocs ingest`: nothing is tagged afterwards.
+    assert {key: d["products"] for key, d in listed(capsys).items()} == {f"{DOC}/2026.11_2026-01-01": [], f"{DOC}/2026.03_2026-01-01": ["PolicyCenter"]}
