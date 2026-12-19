@@ -1021,3 +1021,39 @@ def test_site_link_does_not_undo_a_confirmation_made_while_it_probed_the_site(li
     code, out, err = run(capsys, "site", "link")
     assert (code, out) == (1, "") and "changed while this command ran; nothing was written, run the command again" in err
     assert stored(library) == {DOC: confirmed()}
+
+
+# --- what the verifier of the final candidate found ---------------------------------------------------
+
+
+def test_a_pdf_the_library_holds_under_another_doc_id_keeps_the_tags_of_that_document(library, converter, tmp_path, capsys, site, monkeypatch):
+    pdf = test_cli.fake_pdf(tmp_path / "pdfs", DOC, "2026.03")
+    assert run(capsys, "ingest", str(pdf), "--product", "ClaimCenter")[0] == 0
+    manifest = (library / DOC / "2026.03_2026-01-01" / "manifest.json").read_bytes()
+    site.doc("guide", "cloud/guide", "Guide", root="Guide.ditamap", body=pdf.read_bytes(), products=("PolicyCenter",))
+    monkeypatch.setattr(cli, "pdf_doc_id", lambda path: "guide")  # a cover without a name falls back to the file name
+
+    code, out, err = run(capsys, "site", "discover", "--product", "PolicyCenter", "--import")
+
+    assert (code, problems(err)) == (0, []) and f"{DOC}/2026.03_2026-01-01  unchanged" in out
+    assert product_map(library) == {DOC: ["ClaimCenter"]}
+    assert (library / DOC / "2026.03_2026-01-01" / "manifest.json").read_bytes() == manifest
+    assert stored(library)[DOC]["url"] == "cloud/guide"
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\r", b"\n"])
+@pytest.mark.parametrize("action", ["link", "confirm", "update"])
+def test_a_malformed_links_file_is_reported_at_the_position_it_always_was(library, capsys, site, newline, action):
+    library.mkdir(parents=True)
+    raw = newline.join([b"{", b'  "documents": {},', b"}"])
+    links_file(library).write_bytes(raw)
+    message = "Expecting property name enclosed in double quotes: line 3 column 1 (char 21)"
+    assert run(capsys, "site", action) == (1, "", f"error: {links_file(library)}: not valid JSON ({message})\n")
+    assert links_file(library).read_bytes() == raw
+
+
+def test_a_folder_named_like_the_links_file_is_no_links(library, capsys, site):
+    links_file(library).mkdir(parents=True)
+    assert run(capsys, "site", "confirm") == (0, "confirmed 0 link(s)\n", "")
+    assert run(capsys, "site", "link", "--json") == (0, "{}\n", "")
+    assert links_file(library).is_dir()

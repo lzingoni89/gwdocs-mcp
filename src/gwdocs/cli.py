@@ -945,6 +945,17 @@ def _record_discovered(library: Path, doc_id: str, url: str, pdf: str, etag: str
     return f"{url}  ETag recorded in the link of {doc_id}" if etag else f"{url}  recorded in the link of {doc_id} without an ETag"
 
 
+def _holds_pdf(library: Path, sha256: str) -> bool:
+    """Whether a library version was built from the PDF with this SHA-256, by any pipeline version."""
+    for version_dir in scan_library(library):
+        try:
+            if read_manifest(version_dir).get("source_sha256") == sha256:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _import_discovered(session, library: Path, downloads: list) -> int:
     """Ingest each downloaded PDF like `gwdocs ingest` and link it right away. A document the library does not hold
     (no version and no entry in products.json, by the doc_id its cover gives) is ingested with its catalogue products
@@ -959,7 +970,9 @@ def _import_discovered(session, library: Path, downloads: list) -> int:
             failures += 1
             continue
         product_map = read_product_map(library)
-        new = cover_doc_id not in product_map and not _doc_versions(library, cover_doc_id)
+        # New means no version of that doc_id and no version built from these bytes: a PDF the library holds under
+        # another doc_id (a cover without a name is named after its file) must keep that document's tags.
+        new = cover_doc_id not in product_map and not _doc_versions(library, cover_doc_id) and not _holds_pdf(library, _sha256(target))
         products = (normalize_products(doc.products) or None) if new else None
         if _ingest_pdfs(library, [target], product_map, products=products):
             print(session.scrub(f"error: {doc.url}: the ingest failed"), file=sys.stderr, flush=True)

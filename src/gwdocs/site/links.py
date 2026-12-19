@@ -34,8 +34,9 @@ _seen: dict[str, bytes | None] = {}
 
 
 def _raw(path: Path) -> bytes | None:
+    """The bytes of the file, or None when there is no such file (a folder of that name is no file)."""
     try:
-        return path.read_bytes()
+        return path.read_bytes() if path.is_file() else None
     except FileNotFoundError:
         return None
 
@@ -66,7 +67,8 @@ def read_links(library: Path) -> dict[str, dict]:
     if raw is None:
         return {}
     try:
-        data = json.loads(raw.decode("utf-8"))
+        # Line ends are read as text mode reads them, so a parse error names the position it always named.
+        data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
     except ValueError as exc:
         raise ValueError(f"{path}: not valid JSON ({exc})") from None
     documents = data.get("documents") if isinstance(data, dict) else None
