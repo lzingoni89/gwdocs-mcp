@@ -14,6 +14,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.6"]
+site = ["playwright>=1.49,<2"]
 
 [project.scripts]
 gwdocs = "gwdocs.cli:main"
